@@ -8,7 +8,10 @@ The user has Claude do all the coding on this project, **and Claude publishes ev
 2. `npm run release -- "<short user-facing notes>"` – does everything: bumps the patch version automatically
    (`--minor` for features, `--major` for big changes), builds the EXE + Inno installer, commits, pushes and
    publishes the GitHub release with `gh`. Don't bump `package.json` by hand.
-   Installed copies pick the update up on their next start.
+   Installed copies pick the update up on their next start. Publishing the release triggers
+   .github/workflows/build-mac-linux.yml, which builds the macOS .dmg (arm64 + x64) and Linux AppImage/.deb/.tar.gz
+   on GitHub runners and attaches them; check it with `gh run list -R Error78346/Meshwerk`.
+   The README is the user's own text - don't rewrite it unless asked.
 5. Changes that don't touch the app (README, this file, tools only): commit and push, no release.
 
 ## Layout
