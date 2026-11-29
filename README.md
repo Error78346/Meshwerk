@@ -8,6 +8,17 @@ A fast 3D builder for Windows with integration with Bambu Studio.
 
 Grab `Meshwerk-Setup-x.y.z.exe` from the [latest release](https://github.com/Error78346/Meshwerk/releases/latest) and run it. Meshwerk checks for new releases on startup (and from **Help › Check for updates**) and can install them for you.
 
+### macOS and Linux
+
+macOS (`Meshwerk-x.y.z-mac-arm64.dmg` for Apple Silicon, `Meshwerk-x.y.z-mac-x64.dmg` for Intel) and Linux (`.AppImage`, `.deb`, `.tar.gz`) builds are on the same release page. They are built automatically with **GitHub Actions** on GitHub's macOS and Linux runners, not on my own machines.
+
+> [!WARNING]
+> - **The macOS app is not signed or notarized by Apple.** I don't have access to a Mac to do the signing, so macOS will warn that the app is from an unidentified developer (or say it's "damaged"). To open it anyway: right-click Meshwerk in Applications → **Open** → **Open**. If macOS still refuses, run this in Terminal:
+>   `xattr -dr com.apple.quarantine /Applications/Meshwerk.app`
+> - **The macOS and Linux builds haven't been tested on real hardware.** If something is broken, please [open an issue](https://github.com/Error78346/Meshwerk/issues).
+> - **Only the Windows version updates itself.** On macOS and Linux, Meshwerk tells you when a new version is out and downloads it, but you install it yourself.
+> - **Linux AppImage:** make it executable before running it: `chmod +x Meshwerk-*.AppImage`
+
 ## Features
 
 - Shapes: cube, cylinder, sphere, cone, torus, pyramid, tube, wedge, star, 3D text
