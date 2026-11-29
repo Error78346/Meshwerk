@@ -1,0 +1,97 @@
+// Forge3D update checker: looks at the latest GitHub release and installs it with the Inno Setup installer.
+const { app, dialog, net, shell } = require('electron');
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const pkg = require('./package.json');
+const REPO = pkg.forge3d && pkg.forge3d.repo;
+
+function cmp(a, b) {
+  const pa = String(a).replace(/^v/i, '').split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  const pb = String(b).replace(/^v/i, '').split(/[.-]/).map((x) => parseInt(x, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+async function latestRelease() {
+  const res = await net.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
+    headers: { 'User-Agent': 'Forge3D-Updater', Accept: 'application/vnd.github+json' },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+  return res.json();
+}
+
+async function download(url, dest, onProgress) {
+  const res = await net.fetch(url, { headers: { 'User-Agent': 'Forge3D-Updater', Accept: 'application/octet-stream' } });
+  if (!res.ok) throw new Error(`Download failed (${res.status})`);
+  const total = Number(res.headers.get('content-length')) || 0;
+  const out = fs.createWriteStream(dest);
+  const reader = res.body.getReader();
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    got += value.length;
+    if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', r));
+    if (total) onProgress(got / total);
+  }
+  await new Promise((r, j) => out.end((e) => (e ? j(e) : r())));
+  if (total && got !== total) throw new Error('Download was incomplete');
+}
+
+/**
+ * @param {BrowserWindow} win
+ * @param {{silent:boolean, settings:object, saveSettings:Function}} opts
+ */
+async function checkForUpdates(win, { silent, settings, saveSettings }) {
+  const send = (label, p) => { if (win && !win.isDestroyed()) win.webContents.send('update:progress', label, p); };
+  if (!REPO) { if (!silent) dialog.showMessageBox(win, { message: 'No update source is configured.' }); return; }
+  try {
+    const rel = await latestRelease();
+    const current = app.getVersion();
+    if (!rel || cmp(rel.tag_name, current) <= 0) {
+      if (!silent) dialog.showMessageBox(win, { type: 'info', title: 'Forge3D', message: `You're up to date.`, detail: `Forge3D ${current} is the latest version.` });
+      return;
+    }
+    const version = rel.tag_name.replace(/^v/i, '');
+    if (silent && settings.skipVersion === version) return;
+    const asset = (rel.assets || []).find((a) => /setup.*\.exe$/i.test(a.name));
+    const notes = (rel.body || '').trim().slice(0, 600);
+    const r = await dialog.showMessageBox(win, {
+      type: 'info',
+      title: 'Update available',
+      message: `Forge3D ${version} is available`,
+      detail: `You have ${current}.${notes ? '\n\n' + notes : ''}`,
+      buttons: asset ? ['Install and restart', 'Later', 'Skip this version'] : ['Open release page', 'Later', 'Skip this version'],
+      defaultId: 0, cancelId: 1,
+    });
+    if (r.response === 2) { settings.skipVersion = version; saveSettings(); return; }
+    if (r.response !== 0) return;
+    if (!asset) { shell.openExternal(rel.html_url); return; }
+
+    const dest = path.join(app.getPath('temp'), asset.name);
+    send(`Downloading Forge3D ${version}`, 0);
+    await download(asset.browser_download_url, dest, (p) => send(`Downloading Forge3D ${version}`, p));
+    send('Starting installer', 1);
+    // Ask the renderer whether there is unsaved work first
+    const ok = await new Promise((resolve) => {
+      if (!win || win.isDestroyed()) return resolve(true);
+      const { ipcMain } = require('electron');
+      ipcMain.once('update:ready-to-quit', (_e, v) => resolve(v));
+      win.webContents.send('update:before-quit');
+    });
+    if (!ok) { send(null, null); return; }
+    spawn(dest, ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS'], { detached: true, stdio: 'ignore' }).unref();
+    app.exit(0);
+  } catch (err) {
+    send(null, null);
+    if (!silent) dialog.showMessageBox(win, { type: 'warning', title: 'Forge3D', message: 'Could not check for updates.', detail: String(err.message || err) });
+  }
+}
+
+module.exports = { checkForUpdates, cmp };

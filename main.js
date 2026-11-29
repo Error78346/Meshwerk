@@ -1,0 +1,238 @@
+// Forge3D - Electron main process
+const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } = require('electron');
+const path = require('path');
+const fs = require('fs');
+const { spawn, execFileSync } = require('child_process');
+const { checkForUpdates } = require('./updater');
+
+app.setAppUserModelId('com.forge3d.app');
+
+// Performance: let the GPU do the work, skip things we don't need.
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
+let settings = {};
+function loadSettings() {
+  try { settings = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { settings = {}; }
+}
+function saveSettings() {
+  try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch {}
+}
+
+let win = null;
+let dirty = false;
+let forceClose = false;
+let pendingOpen = null;
+
+const MODEL_EXT = ['3mf', 'stl', 'obj', 'ply'];
+
+function fileFromArgv(argv) {
+  return argv.slice(1).find((a) => {
+    const ext = path.extname(a).slice(1).toLowerCase();
+    return MODEL_EXT.includes(ext) && fs.existsSync(a);
+  });
+}
+
+function iconPath() {
+  const ico = path.join(__dirname, 'build', 'icon.ico');
+  const png = path.join(__dirname, 'build', 'icon.png');
+  if (fs.existsSync(ico)) return ico;
+  if (fs.existsSync(png)) return png;
+  return undefined;
+}
+
+function createWindow() {
+  win = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 900,
+    minHeight: 600,
+    show: false,
+    backgroundColor: '#1e1e1e',
+    title: 'Forge3D',
+    icon: iconPath(),
+    titleBarStyle: 'hidden',
+    titleBarOverlay: { color: '#1b1b1b', symbolColor: '#e8e8e8', height: 40 },
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+      backgroundThrottling: true,
+    },
+  });
+  win.removeMenu();
+  win.loadFile(path.join(__dirname, 'dist', 'index.html'));
+  win.once('ready-to-show', () => {
+    win.show();
+    // quiet update check a few seconds after start (installed builds only)
+    if (app.isPackaged && settings.autoUpdate !== false) {
+      setTimeout(() => checkForUpdates(win, { silent: true, settings, saveSettings }), 4000);
+    }
+  });
+
+  win.on('close', async (e) => {
+    if (forceClose || !dirty) return;
+    e.preventDefault();
+    const r = await dialog.showMessageBox(win, {
+      type: 'question',
+      buttons: ['Save', "Don't save", 'Cancel'],
+      defaultId: 0, cancelId: 2,
+      title: 'Forge3D',
+      message: 'Do you want to save changes to your scene?',
+    });
+    if (r.response === 0) win.webContents.send('app:save-and-close');
+    else if (r.response === 1) { forceClose = true; win.close(); }
+  });
+  win.on('closed', () => { win = null; });
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', (_e, argv) => {
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.focus();
+    const f = fileFromArgv(argv);
+    if (f) win.webContents.send('app:open-path', f);
+  });
+
+  app.whenReady().then(() => {
+    loadSettings();
+    pendingOpen = fileFromArgv(process.argv);
+    createWindow();
+  });
+  app.on('window-all-closed', () => app.quit());
+}
+
+// ---------- IPC ----------
+function readModel(p) {
+  const buf = fs.readFileSync(p);
+  return { path: p, name: path.basename(p), data: buf };
+}
+
+ipcMain.handle('app:startup-file', () => {
+  const f = pendingOpen; pendingOpen = null;
+  if (!f) return null;
+  try { return readModel(f); } catch { return null; }
+});
+
+ipcMain.handle('dialog:open', async (_e, opts = {}) => {
+  const r = await dialog.showOpenDialog(win, {
+    title: opts.title || 'Open',
+    properties: opts.multi ? ['openFile', 'multiSelections'] : ['openFile'],
+    filters: [{ name: '3D models', extensions: MODEL_EXT }, { name: 'All files', extensions: ['*'] }],
+    defaultPath: settings.lastDir,
+  });
+  if (r.canceled || !r.filePaths.length) return [];
+  settings.lastDir = path.dirname(r.filePaths[0]); saveSettings();
+  return r.filePaths.map(readModel);
+});
+
+ipcMain.handle('file:read', (_e, p) => readModel(p));
+
+ipcMain.handle('dialog:save', async (_e, { defaultName, ext }) => {
+  const r = await dialog.showSaveDialog(win, {
+    title: 'Save as',
+    defaultPath: path.join(settings.lastDir || app.getPath('documents'), defaultName),
+    filters: [{ name: ext.toUpperCase() + ' file', extensions: [ext] }],
+  });
+  if (r.canceled || !r.filePath) return null;
+  settings.lastDir = path.dirname(r.filePath); saveSettings();
+  return r.filePath;
+});
+
+ipcMain.handle('file:write', (_e, p, data) => {
+  fs.writeFileSync(p, Buffer.from(data));
+  return true;
+});
+
+ipcMain.handle('file:copy', (_e, src, dst) => {
+  fs.copyFileSync(src, dst);
+  return true;
+});
+
+ipcMain.handle('path:bambu-copy', (_e, p) => {
+  const dir = path.dirname(p);
+  const base = path.basename(p, path.extname(p));
+  return path.join(dir, base + '_bambu.3mf');
+});
+
+ipcMain.handle('font:load', () => {
+  const fontsDir = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts');
+  for (const f of ['segoeuib.ttf', 'arialbd.ttf', 'arial.ttf', 'segoeui.ttf']) {
+    const p = path.join(fontsDir, f);
+    if (fs.existsSync(p)) return fs.readFileSync(p);
+  }
+  return null;
+});
+
+ipcMain.handle('settings:get', () => settings);
+ipcMain.handle('settings:set', (_e, patch) => { Object.assign(settings, patch); saveSettings(); return settings; });
+
+ipcMain.on('app:dirty', (_e, d) => { dirty = !!d; });
+ipcMain.on('app:title', (_e, t) => { if (win) win.setTitle(t); });
+ipcMain.on('app:close-now', () => { forceClose = true; if (win) win.close(); });
+ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));
+ipcMain.handle('app:version', () => app.getVersion());
+ipcMain.handle('update:check', () => checkForUpdates(win, { silent: false, settings, saveSettings }));
+
+// ---------- Bambu Studio ----------
+function findBambu() {
+  const cands = [];
+  if (settings.bambuPath) cands.push(settings.bambuPath);
+  const pf = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramW6432, 'C:\\Program Files'];
+  for (const root of pf) if (root) cands.push(path.join(root, 'Bambu Studio', 'bambu-studio.exe'));
+  if (process.env.LOCALAPPDATA) cands.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Bambu Studio', 'bambu-studio.exe'));
+  for (const c of cands) if (c && fs.existsSync(c)) return c;
+  // Registry lookup as a last resort
+  for (const hive of ['HKLM', 'HKCU']) {
+    try {
+      const out = execFileSync('reg', ['query', `${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall`, '/s', '/f', 'Bambu Studio', '/d'], { encoding: 'utf8', windowsHide: true });
+      const m = out.match(/InstallLocation\s+REG_SZ\s+(.+)/i);
+      if (m) {
+        const exe = path.join(m[1].trim().replace(/"/g, ''), 'bambu-studio.exe');
+        if (fs.existsSync(exe)) return exe;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+ipcMain.handle('bambu:open', async (_e, filePath) => {
+  let exe = findBambu();
+  if (!exe) {
+    const r = await dialog.showOpenDialog(win, {
+      title: 'Locate Bambu Studio (bambu-studio.exe)',
+      properties: ['openFile'],
+      filters: [{ name: 'Bambu Studio', extensions: ['exe'] }],
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false, error: 'Bambu Studio was not found.' };
+    exe = r.filePaths[0];
+    settings.bambuPath = exe; saveSettings();
+  }
+  try {
+    const child = spawn(exe, [filePath], { detached: true, stdio: 'ignore', cwd: path.dirname(exe), windowsHide: false });
+    child.unref();
+    return { ok: true, exe };
+  } catch (err) {
+    return { ok: false, error: String(err.message || err) };
+  }
+});
+
+ipcMain.handle('bambu:locate', async () => {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Locate Bambu Studio (bambu-studio.exe)',
+    properties: ['openFile'],
+    filters: [{ name: 'Bambu Studio', extensions: ['exe'] }],
+  });
+  if (r.canceled || !r.filePaths.length) return settings.bambuPath || findBambu();
+  settings.bambuPath = r.filePaths[0]; saveSettings();
+  return settings.bambuPath;
+});
+ipcMain.handle('bambu:path', () => findBambu());

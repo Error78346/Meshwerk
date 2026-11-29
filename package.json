@@ -1,0 +1,31 @@
+{
+  "name": "forge3d",
+  "productName": "Forge3D",
+  "version": "1.0.0",
+  "description": "Fast 3D builder with one-click Bambu Lab handoff",
+  "main": "main.js",
+  "author": "Error78346",
+  "license": "MIT",
+  "repository": "https://github.com/Error78346/Forge3D",
+  "forge3d": {
+    "repo": "Error78346/Forge3D"
+  },
+  "scripts": {
+    "build": "node build.js",
+    "start": "node build.js && electron .",
+    "icon": "electron tools/make-icon.js",
+    "package": "node build.js && node tools/package.js",
+    "installer": "npm run package && node tools/installer.js",
+    "release": "npm run installer && node tools/release.js"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "electron": "^45.5.0",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.3",
+    "opentype.js": "^1.3.4",
+    "three": "^0.187.0",
+    "three-bvh-csg": "^0.0.19",
+    "three-mesh-bvh": "^0.10.0"
+  }
+}

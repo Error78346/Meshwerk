@@ -1,0 +1,27 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('forge', {
+  startupFile: () => ipcRenderer.invoke('app:startup-file'),
+  openDialog: (opts) => ipcRenderer.invoke('dialog:open', opts),
+  readFile: (p) => ipcRenderer.invoke('file:read', p),
+  saveDialog: (defaultName, ext) => ipcRenderer.invoke('dialog:save', { defaultName, ext }),
+  writeFile: (p, data) => ipcRenderer.invoke('file:write', p, data),
+  copyFile: (src, dst) => ipcRenderer.invoke('file:copy', src, dst),
+  bambuCopyPath: (p) => ipcRenderer.invoke('path:bambu-copy', p),
+  openInBambu: (p) => ipcRenderer.invoke('bambu:open', p),
+  locateBambu: () => ipcRenderer.invoke('bambu:locate'),
+  bambuPath: () => ipcRenderer.invoke('bambu:path'),
+  loadFont: () => ipcRenderer.invoke('font:load'),
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
+  reveal: (p) => ipcRenderer.invoke('shell:reveal', p),
+  setDirty: (d) => ipcRenderer.send('app:dirty', d),
+  setTitle: (t) => ipcRenderer.send('app:title', t),
+  closeNow: () => ipcRenderer.send('app:close-now'),
+  onOpenPath: (cb) => ipcRenderer.on('app:open-path', (_e, p) => cb(p)),
+  onSaveAndClose: (cb) => ipcRenderer.on('app:save-and-close', () => cb()),
+  version: () => ipcRenderer.invoke('app:version'),
+  checkUpdates: () => ipcRenderer.invoke('update:check'),
+  onUpdateProgress: (cb) => ipcRenderer.on('update:progress', (_e, label, p) => cb(label, p)),
+  onUpdateBeforeQuit: (cb) => ipcRenderer.on('update:before-quit', async () => ipcRenderer.send('update:ready-to-quit', await cb())),
+});

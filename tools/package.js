@@ -1,0 +1,33 @@
+// Packages Forge3D into out/Forge3D-win32-x64/Forge3D.exe
+// The renderer is already bundled by esbuild, so the app needs no node_modules at runtime.
+const { packager } = require('@electron/packager');
+const path = require('path');
+const pkg = require('../package.json');
+
+const root = path.join(__dirname, '..');
+const keep = [/^\/main\.js$/, /^\/preload\.js$/, /^\/updater\.js$/, /^\/package\.json$/, /^\/dist(\/|$)/, /^\/build(\/|$)/];
+
+packager({
+  dir: root,
+  out: path.join(root, 'out'),
+  name: 'Forge3D',
+  executableName: 'Forge3D',
+  platform: 'win32',
+  arch: 'x64',
+  overwrite: true,
+  asar: true,
+  prune: false,
+  icon: path.join(root, 'build', 'icon.ico'),
+  appVersion: pkg.version,
+  buildVersion: pkg.version,
+  appCopyright: `© ${new Date().getFullYear()} ${pkg.author}`,
+  win32metadata: {
+    CompanyName: pkg.author,
+    FileDescription: 'Forge3D',
+    ProductName: 'Forge3D',
+    InternalName: 'Forge3D',
+    OriginalFilename: 'Forge3D.exe',
+  },
+  ignore: (p) => p !== '' && !keep.some((re) => re.test(p.replace(/\\/g, '/'))),
+}).then((dirs) => console.log('Packaged:', dirs.join(', ')))
+  .catch((e) => { console.error(e); process.exit(1); });

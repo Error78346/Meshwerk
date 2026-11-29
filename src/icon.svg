@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="steel" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9aa3ab"/>
+      <stop offset="0.45" stop-color="#5d656d"/>
+      <stop offset="1" stop-color="#2c3136"/>
+    </linearGradient>
+    <linearGradient id="steelTop" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d7dde2"/>
+      <stop offset="1" stop-color="#8d959c"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#6dff95" stop-opacity="0.95"/>
+      <stop offset="0.45" stop-color="#2fe060" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#1fbf4c" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="blur" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+  </defs>
+  <!-- glow halo behind cube -->
+  <ellipse cx="136" cy="98" rx="92" ry="80" fill="url(#halo)"/>
+  <!-- anvil -->
+  <path d="M10 136 C40 136 62 132 74 124 L222 124 L222 152 L196 152 C178 156 170 168 168 186 L188 204 L206 204 L206 228 L70 228 L70 204 L88 204 L108 186 C106 168 98 158 80 154 L62 154 C40 152 22 146 10 136 Z"
+        fill="url(#steel)" stroke="#16191c" stroke-width="5" stroke-linejoin="round"/>
+  <path d="M14 136 C42 135 62 131 74 124 L222 124 L222 134 L76 134 C64 139 42 140 14 136 Z" fill="url(#steelTop)"/>
+  <!-- glowing cube -->
+  <g transform="translate(136 124)">
+    <g filter="url(#blur)" opacity="0.9">
+      <path d="M0 0 L-46 -26 L-46 -80 L0 -106 L46 -80 L46 -26 Z" fill="#45ff7a"/>
+    </g>
+    <path d="M0 0 L-44 -25 L-44 -77 L0 -52 Z" fill="#22c552" stroke="#0b5d26" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M0 0 L44 -25 L44 -77 L0 -52 Z" fill="#14a13f" stroke="#0b5d26" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M0 -52 L-44 -77 L0 -102 L44 -77 Z" fill="#8dffae" stroke="#0b5d26" stroke-width="3" stroke-linejoin="round"/>
+    <path d="M-30 -77 L0 -94 L30 -77" fill="none" stroke="#ffffff" stroke-opacity="0.7" stroke-width="4" stroke-linecap="round"/>
+  </g>
+</svg>

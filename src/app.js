@@ -1,0 +1,1499 @@
+// Forge3D renderer
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { TransformControls } from 'three/addons/controls/TransformControls.js';
+import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+import { ICONS } from './icons.js';
+import { SHAPES, makeShape, loadFont, makeText } from './shapes.js';
+
+THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
+THREE.Mesh.prototype.raycast = acceleratedRaycast;
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+
+const api = window.forge;
+const $ = (s) => document.querySelector(s);
+const ACCENT = 0x22c55e;
+
+// ====================================================================
+// State
+// ====================================================================
+const state = {
+  objects: [],            // THREE.Mesh[]
+  selection: [],          // THREE.Mesh[] (ordered: first picked = primary)
+  docPath: null,
+  docName: 'Untitled',
+  dirty: false,
+  pristineCopy: false,    // true while the scene equals the .3mf on disk
+  mode: 'translate',
+  lockRatio: true,
+  plate: { w: 256, d: 256 },
+  wireframe: false,
+  showGrid: true,
+  ortho: false,
+  keepOnPlate: true,
+  snap: 0,
+  tool: null,             // 'split' | 'simplify' | 'text' | 'layflat' | null
+  busy: false,
+};
+let nextId = 1;
+
+// ====================================================================
+// Renderer / scene (render on demand: zero GPU use while idle)
+// ====================================================================
+const viewport = $('#viewport');
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance', stencil: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setClearColor(0x000000, 0);
+viewport.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const persp = new THREE.PerspectiveCamera(38, 1, 0.5, 20000);
+const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, -10000, 10000);
+let camera = persp;
+for (const c of [persp, orthoCam]) c.up.set(0, 0, 1);
+scene.add(persp, orthoCam);
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0x3a3f46, 0.85));
+const keyLight = new THREE.DirectionalLight(0xffffff, 1.5);
+keyLight.position.set(0.5, 0.6, 0.4);
+const keyLight2 = keyLight.clone();
+persp.add(keyLight); orthoCam.add(keyLight2);
+const fill = new THREE.DirectionalLight(0xffffff, 0.5); fill.position.set(-1, 1, 0.3); scene.add(fill);
+
+const controls = new OrbitControls(persp, renderer.domElement);
+controls.enableDamping = false;
+controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+controls.zoomToCursor = true;
+controls.screenSpacePanning = true;
+controls.addEventListener('change', () => { syncOrtho(); requestRender(); });
+
+const transform = new TransformControls(persp, renderer.domElement);
+transform.setSize(0.9);
+const gizmo = transform.getHelper();
+scene.add(gizmo);
+const pivot = new THREE.Object3D();
+scene.add(pivot);
+
+let renderQueued = false;
+function requestRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; renderer.render(scene, camera); });
+}
+transform.addEventListener('change', requestRender);
+transform.addEventListener('dragging-changed', (e) => { controls.enabled = !e.value; });
+
+function resize() {
+  const w = viewport.clientWidth, h = viewport.clientHeight;
+  renderer.setSize(w, h, false);
+  renderer.domElement.style.width = w + 'px';
+  renderer.domElement.style.height = h + 'px';
+  persp.aspect = w / h; persp.updateProjectionMatrix();
+  syncOrtho();
+  requestRender();
+}
+new ResizeObserver(resize).observe(viewport);
+
+function syncOrtho() {
+  if (!state.ortho) return;
+  const w = viewport.clientWidth, h = viewport.clientHeight;
+  const dist = persp.position.distanceTo(controls.target);
+  const halfH = dist * Math.tan(THREE.MathUtils.degToRad(persp.fov / 2));
+  orthoCam.left = -halfH * (w / h); orthoCam.right = halfH * (w / h);
+  orthoCam.top = halfH; orthoCam.bottom = -halfH;
+  orthoCam.position.copy(persp.position);
+  orthoCam.quaternion.copy(persp.quaternion);
+  orthoCam.updateProjectionMatrix();
+}
+
+// ---------- build plate ----------
+const plateGroup = new THREE.Group();
+scene.add(plateGroup);
+function buildPlate() {
+  plateGroup.clear();
+  const { w, d } = state.plate;
+  const base = new THREE.Mesh(
+    new THREE.PlaneGeometry(w, d),
+    new THREE.MeshBasicMaterial({ color: 0xe6ebe7, transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 })
+  );
+  base.renderOrder = -2;
+  base.userData.plate = true;
+  plateGroup.add(base);
+  const minor = [], major = [];
+  for (let x = -w / 2; x <= w / 2 + 1e-6; x += 10) ((Math.round(x + w / 2) % 50) === 0 ? major : minor).push(x, -d / 2, 0.01, x, d / 2, 0.01);
+  for (let y = -d / 2; y <= d / 2 + 1e-6; y += 10) ((Math.round(y + d / 2) % 50) === 0 ? major : minor).push(-w / 2, y, 0.01, w / 2, y, 0.01);
+  const lines = (arr, color, opacity) => {
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
+    const l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }));
+    l.renderOrder = -1; return l;
+  };
+  plateGroup.add(lines(minor, 0x9aa89e, 0.55));
+  plateGroup.add(lines(major, 0x6f8476, 0.8));
+  const border = [-w / 2, -d / 2, 0.02, w / 2, -d / 2, 0.02, w / 2, -d / 2, 0.02, w / 2, d / 2, 0.02, w / 2, d / 2, 0.02, -w / 2, d / 2, 0.02, -w / 2, d / 2, 0.02, -w / 2, -d / 2, 0.02];
+  plateGroup.add(lines(border, 0x16a34a, 1));
+  // little front marker
+  const tri = new THREE.Mesh(new THREE.CircleGeometry(4, 3).rotateZ(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x16a34a }));
+  tri.position.set(0, -d / 2 - 7, 0.02); plateGroup.add(tri);
+  plateGroup.visible = state.showGrid;
+  requestRender();
+}
+
+// selection box
+const selBox = new THREE.Box3Helper(new THREE.Box3(), ACCENT);
+selBox.material.depthTest = false; selBox.material.transparent = true; selBox.material.opacity = 0.75;
+selBox.renderOrder = 10; selBox.visible = false;
+scene.add(selBox);
+
+// split plane preview
+const splitPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: ACCENT, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false }));
+splitPlane.visible = false; splitPlane.renderOrder = 5;
+scene.add(splitPlane);
+
+// ====================================================================
+// Worker jobs + busy UI (hammer + anvil)
+// ====================================================================
+const worker = new Worker('worker.js');
+let jobSeq = 0;
+const jobs = new Map();
+worker.onmessage = (e) => {
+  const m = e.data; const j = jobs.get(m.id); if (!j) return;
+  if (m.progress !== undefined) { setBusy(m.label, m.progress); return; }
+  jobs.delete(m.id);
+  if (m.error) j.reject(new Error(m.error)); else j.resolve(m.result);
+};
+function job(type, payload, transfers = []) {
+  return new Promise((resolve, reject) => {
+    const id = ++jobSeq;
+    jobs.set(id, { resolve, reject });
+    worker.postMessage({ id, type, payload }, transfers);
+  });
+}
+
+let busyTimer = null, busyShownAt = 0, busyDepth = 0;
+function setBusy(label, p) {
+  if (label) $('#busyLabel').textContent = label;
+  const bar = $('#busyBar');
+  if (p === undefined || p === null) bar.classList.add('indet');
+  else { bar.classList.remove('indet'); bar.style.width = Math.round(Math.max(0, Math.min(1, p)) * 100) + '%'; }
+}
+async function busy(label, fn) {
+  busyDepth++;
+  state.busy = true;
+  setBusy(label, null);
+  if (busyDepth === 1) {
+    busyTimer = setTimeout(() => { $('#busy').classList.remove('hidden'); busyShownAt = performance.now(); }, 90);
+  }
+  try {
+    await nextFrame();
+    return await fn();
+  } finally {
+    busyDepth--;
+    if (busyDepth === 0) {
+      clearTimeout(busyTimer);
+      const shown = !$('#busy').classList.contains('hidden');
+      const wait = shown ? Math.max(0, 450 - (performance.now() - busyShownAt)) : 0;
+      setTimeout(() => { if (busyDepth === 0) { $('#busy').classList.add('hidden'); $('#busyBar').style.width = '0'; } }, wait);
+      state.busy = false;
+    }
+  }
+}
+const nextFrame = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+
+// ====================================================================
+// Objects
+// ====================================================================
+const PALETTE = ['#d9d9d9', '#f2f2f2', '#3c3c3c', '#16a34a', '#22c55e', '#86efac', '#0ea5e9', '#2563eb', '#7c3aed', '#db2777',
+  '#ef4444', '#f97316', '#f59e0b', '#facc15', '#a3e635', '#14b8a6', '#8b5a2b', '#c0c0c0', '#d4af37', '#111111'];
+let colorCursor = 0;
+const DEFAULT_COLORS = ['#cfd4d8', '#7fc8a9', '#e8b04b', '#7aa6e0', '#e07a7a', '#b391e0', '#94d36b', '#e0a07a'];
+
+function makeMaterial(color) {
+  return new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05, side: THREE.FrontSide, wireframe: state.wireframe });
+}
+
+function prepGeometry(g) {
+  // center geometry around its bbox center; return the offset
+  g.computeBoundingBox();
+  const c = new THREE.Vector3(); g.boundingBox.getCenter(c);
+  g.translate(-c.x, -c.y, -c.z);
+  g.computeBoundingBox(); g.computeBoundingSphere();
+  g.computeBoundsTree();
+  return c;
+}
+
+function geometryFromArrays(r) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(r.position, 3));
+  if (r.normal) g.setAttribute('normal', new THREE.BufferAttribute(r.normal, 3)); else g.computeVertexNormals();
+  return g;
+}
+
+function createObject(geometry, { name, color, position, keepWorld } = {}) {
+  const c = prepGeometry(geometry);
+  const mesh = new THREE.Mesh(geometry, makeMaterial(color || DEFAULT_COLORS[(nextId - 1) % DEFAULT_COLORS.length]));
+  mesh.userData.id = nextId++;
+  mesh.name = name || 'Object ' + mesh.userData.id;
+  mesh.userData.color = '#' + mesh.material.color.getHexString();
+  if (keepWorld) mesh.position.copy(c);
+  else if (position) mesh.position.copy(position);
+  mesh.updateMatrixWorld(true);
+  return mesh;
+}
+
+function addObjects(meshes, { select = true, place = true } = {}) {
+  for (const m of meshes) {
+    if (place) placeNew(m);
+    scene.add(m);
+    state.objects.push(m);
+  }
+  if (select) setSelection(meshes);
+  refreshAll();
+}
+
+function removeObjects(meshes) {
+  for (const m of meshes) {
+    scene.remove(m);
+    const i = state.objects.indexOf(m); if (i >= 0) state.objects.splice(i, 1);
+  }
+  setSelection(state.selection.filter((m) => !meshes.includes(m)));
+}
+
+// Exact world bbox. The rotated/scaled box is cached per mesh, so moving
+// a 5M-triangle model only costs a vector add per frame.
+const _tmpBox = new THREE.Box3();
+function meshBox(m) {
+  m.updateMatrixWorld(true);
+  const q = m.quaternion, s = m.scale;
+  const key = `${m.geometry.uuid}|${q.x.toFixed(6)},${q.y.toFixed(6)},${q.z.toFixed(6)},${q.w.toFixed(6)}|${s.x},${s.y},${s.z}`;
+  let c = m.userData._box;
+  if (!c || c.key !== key) {
+    const box = new THREE.Box3();
+    const identityRot = Math.abs(q.w) > 0.999999;
+    if (identityRot) {
+      box.copy(m.geometry.boundingBox);
+      box.min.multiply(s); box.max.multiply(s);
+      const mn = box.min.clone().min(box.max), mx = box.min.clone().max(box.max); box.set(mn, mx);
+    } else {
+      const M = new THREE.Matrix4().compose(new THREE.Vector3(), q, s);
+      const pos = m.geometry.attributes.position; const v = new THREE.Vector3();
+      for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(M); box.expandByPoint(v); }
+    }
+    c = m.userData._box = { key, box };
+  }
+  return _tmpBox.copy(c.box).translate(m.position);
+}
+function worldBox(meshes) {
+  const b = new THREE.Box3();
+  for (const m of meshes) b.union(meshBox(m));
+  return b;
+}
+
+function placeNew(mesh) {
+  // drop to plate and find a free spot near the center
+  dropToPlate([mesh]);
+  const size = new THREE.Vector3(); worldBox([mesh]).getSize(size);
+  const others = state.objects.filter((o) => o.visible);
+  if (!others.length) { mesh.position.x = 0; mesh.position.y = 0; mesh.updateMatrixWorld(true); return; }
+  const tryAt = (x, y) => {
+    mesh.position.x = x; mesh.position.y = y; mesh.updateMatrixWorld(true);
+    const b = worldBox([mesh]).expandByScalar(2);
+    return !others.some((o) => worldBox([o]).intersectsBox(b));
+  };
+  const step = Math.max(size.x, size.y) + 5;
+  for (let ring = 0; ring < 12; ring++) {
+    for (let i = -ring; i <= ring; i++) for (let j = -ring; j <= ring; j++) {
+      if (Math.max(Math.abs(i), Math.abs(j)) !== ring) continue;
+      if (tryAt(i * step, j * step)) return;
+    }
+  }
+}
+
+function dropToPlate(meshes) {
+  for (const m of meshes) {
+    const b = worldBox([m]);
+    m.position.z -= b.min.z; m.updateMatrixWorld(true);
+  }
+}
+
+// bake a world-space matrix into a fresh geometry (handles mirror / shear)
+function bake(mesh, M) {
+  const g = mesh.geometry.clone();
+  g.disposeBoundsTree && (g.boundsTree = null);
+  const full = M.clone().multiply(mesh.matrixWorld);
+  g.applyMatrix4(full);
+  if (full.determinant() < 0) flipWinding(g);
+  const c = prepGeometry(g);
+  mesh.geometry = g;
+  mesh.position.copy(c); mesh.quaternion.identity(); mesh.scale.set(1, 1, 1);
+  mesh.updateMatrixWorld(true);
+}
+function flipWinding(g) {
+  if (g.index) {
+    const a = g.index.array; for (let i = 0; i < a.length; i += 3) { const t = a[i + 1]; a[i + 1] = a[i + 2]; a[i + 2] = t; }
+    g.index.needsUpdate = true;
+  } else {
+    for (const name of ['position', 'normal']) {
+      const at = g.attributes[name]; if (!at) continue;
+      const a = at.array;
+      for (let i = 0; i < a.length; i += 9) for (let k = 0; k < 3; k++) { const t = a[i + 3 + k]; a[i + 3 + k] = a[i + 6 + k]; a[i + 6 + k] = t; }
+      at.needsUpdate = true;
+    }
+  }
+}
+
+function worldArrays(mesh) {
+  // world-space non-indexed positions
+  mesh.updateMatrixWorld(true);
+  let g = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+  g.applyMatrix4(mesh.matrixWorld);
+  if (mesh.matrixWorld.determinant() < 0) flipWinding(g);
+  return { position: g.attributes.position.array, normal: g.attributes.normal ? g.attributes.normal.array : null };
+}
+function localItem(mesh) {
+  const g = mesh.geometry;
+  return {
+    position: new Float32Array(g.attributes.position.array),
+    normal: g.attributes.normal ? new Float32Array(g.attributes.normal.array) : null,
+    index: g.index ? new Uint32Array(g.index.array) : null,
+    matrix: mesh.matrixWorld.toArray(),
+  };
+}
+const itemTransfers = (items) => items.flatMap((i) => [i.position.buffer, i.normal && i.normal.buffer, i.index && i.index.buffer].filter(Boolean));
+
+function triCount(m) { const g = m.geometry; return (g.index ? g.index.count : g.attributes.position.count) / 3; }
+
+// ====================================================================
+// Undo / redo (snapshot of references, cheap)
+// ====================================================================
+const undoStack = [], redoStack = [];
+function snapshot() {
+  return {
+    objects: state.objects.map((m) => ({ m, g: m.geometry, p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.clone(), c: m.userData.color, n: m.name, v: m.visible })),
+    selection: state.selection.slice(),
+  };
+}
+function pushUndo() {
+  undoStack.push(snapshot());
+  if (undoStack.length > 60) undoStack.shift();
+  redoStack.length = 0;
+  markDirty();
+}
+function restore(snap) {
+  for (const m of state.objects) scene.remove(m);
+  state.objects = [];
+  for (const o of snap.objects) {
+    const m = o.m;
+    m.geometry = o.g; m.position.copy(o.p); m.quaternion.copy(o.q); m.scale.copy(o.s);
+    m.name = o.n; m.visible = o.v; setColor(m, o.c);
+    m.updateMatrixWorld(true);
+    scene.add(m); state.objects.push(m);
+  }
+  setSelection(snap.selection.filter((m) => state.objects.includes(m)));
+  markDirty();
+  refreshAll();
+}
+function undo() { if (!undoStack.length || state.busy) return; redoStack.push(snapshot()); restore(undoStack.pop()); }
+function redo() { if (!redoStack.length || state.busy) return; undoStack.push(snapshot()); restore(redoStack.pop()); }
+
+function markDirty() {
+  state.dirty = true; state.pristineCopy = false;
+  api.setDirty(true); updateTitle();
+}
+function markClean() { state.dirty = false; api.setDirty(false); updateTitle(); }
+function updateTitle() {
+  $('#docname').textContent = state.docName + (state.dirty ? ' •' : '');
+  api.setTitle(`${state.docName}${state.dirty ? ' •' : ''} - Forge3D`);
+  $('#undoBtn').disabled = !undoStack.length; $('#redoBtn').disabled = !redoStack.length;
+}
+
+// ====================================================================
+// Selection
+// ====================================================================
+function setSelection(list) {
+  for (const m of state.objects) m.material.emissive.setHex(0x000000);
+  state.selection = list.filter((m) => m.visible !== false);
+  for (const m of state.selection) m.material.emissive.setHex(0x0b3d1c);
+  updateGizmo();
+  refreshUI();
+}
+function updateGizmo() {
+  const sel = state.selection;
+  if (!sel.length || state.tool === 'layflat') { transform.detach(); selBox.visible = false; requestRender(); return; }
+  const b = worldBox(sel);
+  selBox.box.copy(b); selBox.visible = true;
+  const c = new THREE.Vector3(); b.getCenter(c);
+  pivot.position.copy(c); pivot.quaternion.identity(); pivot.scale.set(1, 1, 1);
+  pivot.updateMatrixWorld(true);
+  transform.attach(pivot);
+  transform.setMode(state.mode);
+  transform.setSpace('world');
+  requestRender();
+}
+
+// ---------- gizmo drag: apply pivot delta to all selected ----------
+let drag = null;
+transform.addEventListener('mouseDown', () => {
+  pushUndo();
+  pivot.updateMatrixWorld(true);
+  drag = {
+    pivot0: pivot.matrixWorld.clone(), inv0: pivot.matrixWorld.clone().invert(),
+    starts: state.selection.map((m) => ({ m, M: m.matrixWorld.clone(), onPlate: Math.abs(worldBox([m]).min.z) < 0.01 })),
+  };
+});
+transform.addEventListener('objectChange', () => {
+  if (!drag) return;
+  pivot.updateMatrixWorld(true);
+  if (state.snap && state.mode === 'translate') {
+    pivot.position.x = Math.round(pivot.position.x / state.snap) * state.snap;
+    pivot.position.y = Math.round(pivot.position.y / state.snap) * state.snap;
+    pivot.updateMatrixWorld(true);
+  }
+  const delta = pivot.matrixWorld.clone().multiply(drag.inv0);
+  for (const s of drag.starts) {
+    const M = delta.clone().multiply(s.M);
+    s.m.matrixAutoUpdate = false;
+    s.m.matrix.copy(M); s.m.matrixWorld.copy(M);
+  }
+  refreshSizeFields();
+  requestRender();
+});
+function boxFromMatrices() {
+  const b = new THREE.Box3();
+  for (const m of state.selection) {
+    const gb = m.geometry.boundingBox.clone().applyMatrix4(m.matrixWorld); b.union(gb);
+  }
+  return b;
+}
+transform.addEventListener('mouseUp', () => {
+  if (!drag) return;
+  const delta = pivot.matrixWorld.clone().multiply(drag.inv0);
+  finishTransform(drag.starts, delta);
+  drag = null;
+});
+
+function finishTransform(starts, delta) {
+  const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
+  for (const s of starts) {
+    const m = s.m;
+    m.matrixAutoUpdate = true;
+    const M = delta.clone().multiply(s.M);
+    // shear or mirror? bake into the mesh, otherwise just decompose.
+    M.decompose(pos, quat, scl);
+    const recomposed = new THREE.Matrix4().compose(pos, quat, scl);
+    const shear = !matricesClose(recomposed, M) || M.determinant() < 0;
+    if (shear) {
+      m.position.set(0, 0, 0); m.quaternion.identity(); m.scale.set(1, 1, 1); m.updateMatrixWorld(true);
+      // M maps local->world; bake(m, M) applies M * identity
+      bake(m, M);
+    } else {
+      m.position.copy(pos); m.quaternion.copy(quat); m.scale.copy(scl);
+      m.updateMatrixWorld(true);
+    }
+    if (state.keepOnPlate && s.onPlate) dropToPlate([m]);
+    else { const b = worldBox([m]); if (b.min.z < 0) { m.position.z -= b.min.z; m.updateMatrixWorld(true); } }
+  }
+  updateGizmo();
+  refreshAll();
+}
+function matricesClose(a, b) {
+  for (let i = 0; i < 16; i++) if (Math.abs(a.elements[i] - b.elements[i]) > 1e-4 * Math.max(1, Math.abs(b.elements[i]))) return false;
+  return true;
+}
+// apply a world matrix about the selection (used by buttons & size fields)
+function applyDelta(delta, meshes = state.selection) {
+  if (!meshes.length) return;
+  pushUndo();
+  const starts = meshes.map((m) => ({ m, M: m.matrixWorld.clone(), onPlate: Math.abs(worldBox([m]).min.z) < 0.01 }));
+  finishTransform(starts, delta);
+}
+function aroundCenter(M, meshes = state.selection, bottom = false) {
+  const b = worldBox(meshes); const c = new THREE.Vector3(); b.getCenter(c);
+  if (bottom) c.z = b.min.z;
+  return new THREE.Matrix4().makeTranslation(c.x, c.y, c.z).multiply(M).multiply(new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z));
+}
+
+// ====================================================================
+// Picking & direct drag on the plate
+// ====================================================================
+const raycaster = new THREE.Raycaster();
+raycaster.firstHitOnly = true;
+const ndc = new THREE.Vector2();
+function pick(ev) {
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const hits = raycaster.intersectObjects(state.objects.filter((o) => o.visible), false);
+  return hits[0] || null;
+}
+function rayToZPlane(ev, z) {
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const p = new THREE.Vector3();
+  return raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -z), p) ? p : null;
+}
+
+let down = null;
+viewport.addEventListener('pointerdown', (ev) => {
+  if (ev.target !== renderer.domElement || state.busy) return;
+  if (ev.button !== 0) return;
+  if (transform.dragging || transform.axis) { controls.enabled = false; down = { x: ev.clientX, y: ev.clientY, gizmo: true }; return; } // gizmo has it
+  const hit = pick(ev);
+  down = { x: ev.clientX, y: ev.clientY, hit, moved: false };
+  if (state.tool === 'layflat') {
+    if (hit) layFlat(hit);
+    controls.enabled = false; return;
+  }
+  if (hit) {
+    const m = hit.object;
+    if (ev.ctrlKey || ev.shiftKey) {
+      if (state.selection.includes(m)) setSelection(state.selection.filter((x) => x !== m));
+      else setSelection([...state.selection, m]);
+      controls.enabled = false;
+      down = null;
+      return;
+    }
+    if (!state.selection.includes(m)) setSelection([m]);
+    // start dragging selected objects along the plate
+    controls.enabled = false;
+    const start = rayToZPlane(ev, hit.point.z);
+    down.drag = { z: hit.point.z, start, orig: state.selection.map((o) => o.position.clone()), undoPushed: false };
+    renderer.domElement.setPointerCapture(ev.pointerId);
+  }
+}, true);
+
+viewport.addEventListener('pointermove', (ev) => {
+  if (!down) return;
+  if (Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 3) down.moved = true;
+  const d = down.drag;
+  if (d && down.moved && d.start) {
+    const p = rayToZPlane(ev, d.z); if (!p) return;
+    if (!d.undoPushed) { pushUndo(); d.undoPushed = true; }
+    let dx = p.x - d.start.x, dy = p.y - d.start.y;
+    if (state.snap) { dx = Math.round(dx / state.snap) * state.snap; dy = Math.round(dy / state.snap) * state.snap; }
+    state.selection.forEach((o, i) => { o.position.x = d.orig[i].x + dx; o.position.y = d.orig[i].y + dy; o.updateMatrixWorld(true); });
+    updateGizmo(); refreshSizeFields();
+  }
+});
+
+window.addEventListener('pointerup', (ev) => {
+  if (!down) { controls.enabled = true; return; }
+  if (!down.gizmo && !down.moved && !down.hit && ev.target === renderer.domElement && state.tool !== 'layflat') setSelection([]);
+  if (down.drag && down.drag.undoPushed) refreshAll();
+  down = null;
+  controls.enabled = true;
+});
+
+// lay-on-face: rotate so the clicked face points down
+function layFlat(hit) {
+  const m = hit.object;
+  const n = hit.face.normal.clone().transformDirection(m.matrixWorld).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(n, new THREE.Vector3(0, 0, -1));
+  const R = new THREE.Matrix4().makeRotationFromQuaternion(q);
+  applyDelta(aroundCenter(R, [m]), [m]);
+  dropToPlate([m]); refreshAll();
+  setTool(null);
+  setSelection([m]);
+  toast('Laid flat on the selected face');
+}
+
+// ====================================================================
+// Commands
+// ====================================================================
+function needSel(n = 1, msg) {
+  if (state.selection.length < n) { toast(msg || (n === 1 ? 'Select an object first' : `Select at least ${n} objects`), true); return false; }
+  return true;
+}
+
+function insertShape(kind) {
+  pushUndo();
+  const g = makeShape(kind);
+  const m = createObject(g, { name: SHAPES[kind].label });
+  addObjects([m]);
+}
+
+function duplicate() {
+  if (!needSel()) return;
+  pushUndo();
+  const b = worldBox(state.selection); const size = new THREE.Vector3(); b.getSize(size);
+  const clones = state.selection.map((m) => {
+    const c = new THREE.Mesh(m.geometry, makeMaterial(m.userData.color));
+    c.position.copy(m.position); c.quaternion.copy(m.quaternion); c.scale.copy(m.scale);
+    c.position.x += size.x + 5;
+    c.userData.id = nextId++; c.userData.color = m.userData.color; c.name = m.name + ' copy';
+    c.updateMatrixWorld(true);
+    return c;
+  });
+  addObjects(clones, { place: false });
+}
+
+function deleteSel() {
+  if (!needSel()) return;
+  pushUndo();
+  removeObjects(state.selection.slice());
+  refreshAll();
+}
+
+function mirror(axis) {
+  if (!needSel()) return;
+  const S = new THREE.Matrix4().makeScale(axis === 'x' ? -1 : 1, axis === 'y' ? -1 : 1, axis === 'z' ? -1 : 1);
+  applyDelta(aroundCenter(S));
+}
+
+function rotate90(axis) {
+  if (!needSel()) return;
+  const R = new THREE.Matrix4();
+  if (axis === 'x') R.makeRotationX(Math.PI / 2); else if (axis === 'y') R.makeRotationY(Math.PI / 2); else R.makeRotationZ(Math.PI / 2);
+  applyDelta(aroundCenter(R));
+}
+
+function dropSel() {
+  const list = state.selection.length ? state.selection : state.objects;
+  if (!list.length) return;
+  pushUndo(); dropToPlate(list); updateGizmo(); refreshAll();
+}
+
+function centerSel() {
+  const list = state.selection.length ? state.selection : state.objects;
+  if (!list.length) return;
+  pushUndo();
+  const b = worldBox(list); const c = new THREE.Vector3(); b.getCenter(c);
+  for (const m of list) { m.position.x -= c.x; m.position.y -= c.y; m.updateMatrixWorld(true); }
+  updateGizmo(); refreshAll();
+}
+
+function arrange() {
+  const list = (state.selection.length > 1 ? state.selection : state.objects).filter((m) => m.visible);
+  if (!list.length) return;
+  pushUndo();
+  const gap = 6;
+  const items = list.map((m) => { const b = worldBox([m]); const s = new THREE.Vector3(); b.getSize(s); return { m, b, s }; })
+    .sort((a, b) => b.s.y - a.s.y);
+  const totalArea = items.reduce((a, i) => a + (i.s.x + gap) * (i.s.y + gap), 0);
+  const rowW = Math.max(Math.sqrt(totalArea) * 1.15, Math.max(...items.map((i) => i.s.x)));
+  let x = 0, y = 0, rowH = 0; const placed = [];
+  for (const it of items) {
+    if (x > 0 && x + it.s.x > rowW) { x = 0; y += rowH + gap; rowH = 0; }
+    placed.push({ it, x, y }); x += it.s.x + gap; rowH = Math.max(rowH, it.s.y);
+  }
+  const W = Math.max(...placed.map((p) => p.x + p.it.s.x)), H = y + rowH;
+  for (const p of placed) {
+    const c = new THREE.Vector3(); p.it.b.getCenter(c);
+    p.it.m.position.x += (p.x + p.it.s.x / 2 - W / 2) - c.x;
+    p.it.m.position.y += (H / 2 - p.y - p.it.s.y / 2) - c.y;
+    p.it.m.updateMatrixWorld(true);
+  }
+  dropToPlate(list);
+  updateGizmo(); refreshAll();
+  toast(`Arranged ${list.length} object${list.length > 1 ? 's' : ''}`);
+}
+
+async function boolean(op) {
+  const sel = state.selection.filter((m) => m.visible);
+  if (sel.length < 2) { toast(op === 'subtract' ? 'Select the object to keep first, then the cutters (Ctrl+click)' : 'Select two or more objects (Ctrl+click)', true); return; }
+  const verb = { union: 'Merging', subtract: 'Subtracting', intersect: 'Intersecting' }[op];
+  await busy(`${verb} ${sel.length} objects`, async () => {
+    const items = sel.map(localItem);
+    try {
+      const [r] = await job('csg', { op, items }, itemTransfers(items));
+      pushUndo();
+      const keep = sel[0];
+      const m = createObject(geometryFromArrays(r), { name: keep.name, color: keep.userData.color, keepWorld: true });
+      removeObjects(sel);
+      addObjects([m], { place: false });
+      toast(`${verb.replace(/ing$/, 'ed')} into “${m.name}” · ${triCount(m).toLocaleString()} triangles`);
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+async function doSplit(z, keep) {
+  const m = state.selection[0];
+  await busy('Splitting', async () => {
+    const item = localItem(m);
+    try {
+      const parts = await job('split', { item, z, keep }, itemTransfers([item]));
+      pushUndo();
+      const made = parts.map((p) => createObject(geometryFromArrays(p), { name: `${m.name} (${p.part})`, color: m.userData.color, keepWorld: true }));
+      removeObjects([m]);
+      addObjects(made, { place: false });
+      // separate the halves a little so you can see the cut
+      const top = made.find((x) => x.name.endsWith('(top)'));
+      if (top && made.length === 2) { top.position.z += 4; top.updateMatrixWorld(true); }
+      if (keep !== 'both' || state.keepOnPlate) dropToPlate(made);
+      updateGizmo(); refreshAll();
+      toast(`Split into ${made.length} part${made.length > 1 ? 's' : ''}`);
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+async function doSimplify(ratio) {
+  const targets = state.selection.slice();
+  await busy('Simplifying', async () => {
+    pushUndo();
+    for (const m of targets) {
+      const item = localItem(m);
+      try {
+        const before = triCount(m);
+        const [r] = await job('simplify', { item: { ...item, matrix: null }, ratio }, itemTransfers([item]));
+        const g = geometryFromArrays(r);
+        const off = prepGeometry(g);
+        m.geometry = g;
+        // keep the object where it was (prepGeometry recenters)
+        m.position.add(off.multiply(m.scale).applyQuaternion(m.quaternion));
+        m.updateMatrixWorld(true);
+        toast(`${m.name}: ${before.toLocaleString()} → ${triCount(m).toLocaleString()} triangles`);
+      } catch (e) { toast(e.message, true); }
+    }
+    updateGizmo(); refreshAll();
+  });
+}
+
+async function doRepair() {
+  if (!needSel()) return;
+  const targets = state.selection.slice();
+  await busy('Repairing', async () => {
+    pushUndo();
+    for (const m of targets) {
+      const item = localItem(m);
+      try {
+        const [r] = await job('repair', { item: { ...item, matrix: null } }, itemTransfers([item]));
+        const g = geometryFromArrays(r); const off = prepGeometry(g);
+        m.geometry = g; m.position.add(off.multiply(m.scale).applyQuaternion(m.quaternion)); m.updateMatrixWorld(true);
+        toast(r.removed ? `${m.name}: removed ${r.removed.toLocaleString()} bad triangles` : `${m.name}: no problems found`);
+      } catch (e) { toast(e.message, true); }
+    }
+    updateGizmo(); refreshAll();
+  });
+}
+
+function setColor(m, hex) {
+  m.userData.color = hex; m.material.color.set(hex);
+}
+function paint(hex) {
+  if (!needSel()) return;
+  pushUndo();
+  for (const m of state.selection) setColor(m, hex);
+  refreshAll();
+}
+
+// ====================================================================
+// Tools (side panel)
+// ====================================================================
+const panel = $('#toolpanel');
+function setTool(t) {
+  state.tool = t;
+  splitPlane.visible = false;
+  panel.classList.toggle('hidden', !t || t === 'layflat');
+  renderer.domElement.style.cursor = t === 'layflat' ? 'crosshair' : '';
+  if (t === 'layflat') toast('Click the face that should sit on the plate (Esc to cancel)');
+  updateGizmo();
+  buildRibbon();
+  requestRender();
+}
+
+function openSplit() {
+  if (!needSel(1, 'Select one object to split')) return;
+  const m = state.selection[0];
+  setSelection([m]);
+  setTool('split');
+  const b = worldBox([m]);
+  const s = new THREE.Vector3(); b.getSize(s);
+  let z = (b.min.z + b.max.z) / 2, keep = 'both';
+  const place = () => {
+    const c = new THREE.Vector3(); b.getCenter(c);
+    splitPlane.position.set(c.x, c.y, z); splitPlane.scale.set(s.x * 1.3 + 10, s.y * 1.3 + 10, 1);
+    splitPlane.visible = true; requestRender();
+  };
+  panel.innerHTML = `<h3>Split</h3>
+    <label>Cut height: <b id="spZ"></b> mm</label>
+    <input id="spR" type="range" min="${b.min.z}" max="${b.max.z}" step="${Math.max(0.01, s.z / 500)}" value="${z}">
+    <label>Keep</label>
+    <div class="seg" id="spK"><button data-k="both" class="on">Both</button><button data-k="top">Top</button><button data-k="bottom">Bottom</button></div>
+    <div class="row"><button class="btn" id="spC">Cancel</button><button class="btn primary" id="spGo">Split</button></div>
+    <div class="note">Cuts the object with a horizontal plane. Rotate the object first to cut at an angle.</div>`;
+  const zl = $('#spZ'); zl.textContent = z.toFixed(2);
+  $('#spR').oninput = (e) => { z = +e.target.value; zl.textContent = z.toFixed(2); place(); };
+  panel.querySelectorAll('#spK button').forEach((bt) => bt.onclick = () => {
+    keep = bt.dataset.k; panel.querySelectorAll('#spK button').forEach((x) => x.classList.toggle('on', x === bt));
+  });
+  $('#spC').onclick = () => setTool(null);
+  $('#spGo').onclick = () => { setTool(null); doSplit(z, keep); };
+  place();
+}
+
+function openSimplify() {
+  if (!needSel()) return;
+  setTool('simplify');
+  const tris = state.selection.reduce((a, m) => a + triCount(m), 0);
+  let pct = 50;
+  panel.innerHTML = `<h3>Simplify</h3>
+    <label>Keep <b id="smP">50</b>% of triangles</label>
+    <input id="smR" type="range" min="2" max="95" value="50">
+    <div class="note">Now: ${tris.toLocaleString()} triangles → about <b id="smT"></b></div>
+    <div class="row"><button class="btn" id="smC">Cancel</button><button class="btn primary" id="smGo">Simplify</button></div>`;
+  const upd = () => { $('#smP').textContent = pct; $('#smT').textContent = Math.round(tris * pct / 100).toLocaleString(); };
+  $('#smR').oninput = (e) => { pct = +e.target.value; upd(); };
+  $('#smC').onclick = () => setTool(null);
+  $('#smGo').onclick = () => { setTool(null); doSimplify(pct / 100); };
+  upd();
+}
+
+async function openText() {
+  setTool('text');
+  panel.innerHTML = `<h3>3D Text</h3>
+    <label>Text</label><input id="txT" type="text" value="Forge3D" spellcheck="false">
+    <label>Height (mm)</label><input id="txS" type="number" value="12" min="1" step="1">
+    <label>Thickness (mm)</label><input id="txD" type="number" value="4" min="0.4" step="0.5">
+    <div class="row"><button class="btn" id="txC">Cancel</button><button class="btn primary" id="txGo">Add text</button></div>`;
+  $('#txT').focus(); $('#txT').select();
+  $('#txC').onclick = () => setTool(null);
+  const go = async () => {
+    const text = $('#txT').value.trim(); if (!text) return;
+    const size = +$('#txS').value || 12, depth = +$('#txD').value || 4;
+    setTool(null);
+    await busy('Shaping text', async () => {
+      const bytes = await api.loadFont();
+      if (!bytes) { toast('No system font found', true); return; }
+      const font = await loadFont(bytes);
+      const g = makeText(font, text, size * 1.35, depth);
+      if (!g) { toast('Nothing to add', true); return; }
+      pushUndo();
+      addObjects([createObject(g, { name: `Text “${text}”` })]);
+    });
+  };
+  $('#txGo').onclick = go;
+  $('#txT').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+}
+
+// ====================================================================
+// Files
+// ====================================================================
+const extOf = (n) => n.split('.').pop().toLowerCase();
+const stem = (n) => n.replace(/\.[^.]+$/, '');
+
+async function importFiles(files, { replace = false } = {}) {
+  if (!files.length) return;
+  await busy(`Opening ${files[0].name}`, async () => {
+    const made = [];
+    for (const f of files) {
+      try {
+        const ext = extOf(f.name);
+        const data = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data);
+        if (ext === '3mf') made.push(...await parse3mf(data, f.name));
+        else if (['stl', 'obj', 'ply'].includes(ext)) {
+          const copy = data.slice();
+          const [r] = await job('parse', { ext, data: copy, name: f.name }, [copy.buffer]);
+          setBusy(`Indexing ${f.name}`, 0.85);
+          await nextFrame();
+          made.push(createObject(geometryFromArrays(r), { name: stem(f.name) }));
+        } else toast(`Unsupported file: ${f.name}`, true);
+      } catch (e) { console.error(e); toast(`Could not open ${f.name}: ${e.message}`, true); }
+    }
+    if (!made.length) return;
+    if (replace) { clearScene(); } else pushUndo();
+    const fromProject = made.some((m) => m.userData.fromProject);
+    addObjects(made, { place: !fromProject && made.length === 1 });
+    if (!fromProject && made.length > 1) { dropToPlate(made); }
+    frameAll();
+    const tris = made.reduce((a, m) => a + triCount(m), 0);
+    toast(`Loaded ${made.length} object${made.length > 1 ? 's' : ''} · ${tris.toLocaleString()} triangles`);
+  });
+}
+
+async function parse3mf(data, name) {
+  setBusy(`Reading ${name}`, 0.3);
+  const group = new ThreeMFLoader().parse(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
+  group.updateMatrixWorld(true);
+  const out = [];
+  setBusy(`Preparing ${name}`, 0.6);
+  await nextFrame();
+  const roots = group.children.length ? group.children : [group];
+  for (const root of roots) {
+    const geos = []; let color = null;
+    root.updateMatrixWorld(true);
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      let g = o.geometry.clone();
+      g.applyMatrix4(o.matrixWorld);
+      if (o.matrixWorld.determinant() < 0) flipWinding(g);
+      for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
+      if (g.index) g = g.toNonIndexed();
+      g.clearGroups();
+      g.computeVertexNormals();
+      geos.push(g);
+      if (!color) {
+        const mat = Array.isArray(o.material) ? o.material[0] : o.material;
+        if (mat && mat.color) color = '#' + mat.color.getHexString();
+      }
+    });
+    if (!geos.length) continue;
+    const g = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
+    if (color === '#ffffff') color = null;
+    out.push(createObject(g, { name: root.name || stem(name), color, keepWorld: true }));
+  }
+  if (!out.length) throw new Error('no meshes found (Bambu project files with external parts may need exporting as plain 3MF)');
+  // Coordinates are usually plate-corner based (0..W). Bring them to our centered plate.
+  const b = worldBox(out); const c = new THREE.Vector3(); b.getCenter(c);
+  const dx = (b.min.x >= -0.5 && b.min.y >= -0.5) ? -state.plate.w / 2 : -c.x;
+  const dy = (b.min.x >= -0.5 && b.min.y >= -0.5) ? -state.plate.d / 2 : -c.y;
+  for (const m of out) { m.position.x += dx; m.position.y += dy; m.position.z -= b.min.z; m.updateMatrixWorld(true); m.userData.fromProject = true; }
+  // if it lands off the plate, center it
+  const b2 = worldBox(out);
+  if (b2.max.x < -state.plate.w / 2 || b2.min.x > state.plate.w / 2 || b2.max.y < -state.plate.d / 2 || b2.min.y > state.plate.d / 2) {
+    const c2 = new THREE.Vector3(); b2.getCenter(c2);
+    for (const m of out) { m.position.x -= c2.x; m.position.y -= c2.y; m.updateMatrixWorld(true); }
+  }
+  return out;
+}
+
+function clearScene() {
+  for (const m of state.objects) scene.remove(m);
+  state.objects = []; state.selection = [];
+  undoStack.length = 0; redoStack.length = 0;
+  setSelection([]);
+}
+
+async function confirmDiscard() {
+  if (!state.dirty || !state.objects.length) return true;
+  const r = await ask('Save changes?', `Do you want to save changes to “${state.docName}”?`, ['Save', "Don't save", 'Cancel']);
+  if (r === 0) return await save();
+  return r === 1;
+}
+
+async function newScene() {
+  if (!(await confirmDiscard())) return;
+  clearScene();
+  state.docPath = null; state.docName = 'Untitled'; markClean(); state.pristineCopy = false;
+  homeView(); refreshAll();
+}
+
+async function openFile() {
+  const files = await api.openDialog({ title: 'Open' });
+  if (!files.length) return;
+  if (!(await confirmDiscard())) return;
+  await openLoaded(files[0]);
+}
+async function openLoaded(f) {
+  await importFiles([f], { replace: true });
+  state.docName = stem(f.name);
+  state.docPath = extOf(f.name) === '3mf' ? f.path : null;
+  markClean();
+  state.pristineCopy = !!state.docPath;
+  undoStack.length = 0; redoStack.length = 0; updateTitle();
+}
+async function importDialog() {
+  const files = await api.openDialog({ title: 'Add to scene', multi: true });
+  await importFiles(files);
+}
+
+function exportPayload() {
+  return state.objects.filter((m) => m.visible).map((m) => {
+    const w = worldArrays(m);
+    return { name: m.name, color: m.userData.color, position: new Float32Array(w.position) };
+  });
+}
+
+async function build3mf(withThumb = true) {
+  const objects = exportPayload();
+  const thumbnail = withThumb ? await makeThumbnail() : null;
+  const transfers = objects.map((o) => o.position.buffer);
+  if (thumbnail) transfers.push(thumbnail.buffer);
+  const r = await job('export3mf', { objects, thumbnail, plateOffset: [state.plate.w / 2, state.plate.d / 2] }, transfers);
+  return r.bytes;
+}
+
+async function save() {
+  if (!state.docPath) return await saveAs();
+  if (!state.objects.length) { toast('Nothing to save', true); return false; }
+  return await busy('Saving', async () => {
+    const bytes = await build3mf();
+    await api.writeFile(state.docPath, bytes);
+    markClean(); state.pristineCopy = true;
+    toast(`Saved ${state.docName}.3mf`);
+    return true;
+  });
+}
+async function saveAs() {
+  if (!state.objects.length) { toast('Nothing to save', true); return false; }
+  const p = await api.saveDialog(state.docName + '.3mf', '3mf');
+  if (!p) return false;
+  state.docPath = p; state.docName = stem(p.split(/[\\/]/).pop());
+  return await save();
+}
+
+async function exportAs(ext) {
+  if (!state.objects.length) { toast('Nothing to export', true); return; }
+  const p = await api.saveDialog(state.docName + '.' + ext, ext);
+  if (!p) return;
+  await busy(`Exporting ${ext.toUpperCase()}`, async () => {
+    let bytes;
+    if (ext === '3mf') bytes = await build3mf();
+    else {
+      const objects = exportPayload();
+      const r = await job(ext === 'stl' ? 'exportStl' : 'exportObj', { objects }, objects.map((o) => o.position.buffer));
+      bytes = r.bytes;
+    }
+    await api.writeFile(p, bytes);
+    toast(`Exported ${p.split(/[\\/]/).pop()}`);
+  });
+}
+
+// ----- the Bambu Lab button -----
+async function openInBambu() {
+  if (!state.objects.length) { toast('Add something to the scene first', true); return; }
+  if (!state.docPath) {
+    toast('Save your scene first, the Bambu copy goes next to it');
+    if (!(await saveAs())) return;
+  }
+  const target = await api.bambuCopyPath(state.docPath);
+  const shortName = target.split(/[\\/]/).pop();
+  await busy(`Preparing ${shortName}`, async () => {
+    if (state.pristineCopy && !state.dirty) {
+      setBusy(`Copying to ${shortName}`, 0.5);
+      await api.copyFile(state.docPath, target);
+    } else {
+      const bytes = await build3mf();
+      setBusy(`Writing ${shortName}`, 0.95);
+      await api.writeFile(target, bytes);
+    }
+    setBusy('Launching Bambu Studio', 1);
+    const r = await api.openInBambu(target);
+    if (r.ok) toast(`Opened ${shortName} in Bambu Studio`);
+    else toast(r.error || 'Could not start Bambu Studio', true);
+  });
+}
+
+async function makeThumbnail() {
+  try {
+    const size = 256;
+    const rt = new THREE.WebGLRenderTarget(size, size, { samples: 4 });
+    const cam = new THREE.PerspectiveCamera(30, 1, 0.5, 20000); cam.up.set(0, 0, 1);
+    const b = worldBox(state.objects.filter((m) => m.visible));
+    const c = new THREE.Vector3(); b.getCenter(c);
+    const r = b.getBoundingSphere(new THREE.Sphere()).radius || 10;
+    const dist = r / Math.sin(THREE.MathUtils.degToRad(15)) * 1.05;
+    cam.position.copy(c).add(new THREE.Vector3(0.55, -0.8, 0.55).normalize().multiplyScalar(dist));
+    cam.lookAt(c);
+    const light = keyLight.clone(); cam.add(light); scene.add(cam);
+    const vis = [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible];
+    plateGroup.visible = selBox.visible = gizmo.visible = splitPlane.visible = false;
+    for (const m of state.selection) m.material.emissive.setHex(0);
+    renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear();
+    renderer.render(scene, cam);
+    const px = new Uint8Array(size * size * 4);
+    renderer.readRenderTargetPixels(rt, 0, 0, size, size, px);
+    renderer.setRenderTarget(null);
+    [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible] = vis;
+    for (const m of state.selection) m.material.emissive.setHex(0x0b3d1c);
+    scene.remove(cam); rt.dispose();
+    const canvas = new OffscreenCanvas(size, size);
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(size, size);
+    for (let y = 0; y < size; y++) img.data.set(px.subarray((size - 1 - y) * size * 4, (size - y) * size * 4), y * size * 4);
+    ctx.putImageData(img, 0, 0);
+    const blob = await canvas.convertToBlob({ type: 'image/png' });
+    requestRender();
+    return new Uint8Array(await blob.arrayBuffer());
+  } catch (e) { console.warn('thumbnail failed', e); return null; }
+}
+
+// ====================================================================
+// Views
+// ====================================================================
+function frameBox(b, dir) {
+  if (b.isEmpty()) b = new THREE.Box3(new THREE.Vector3(-state.plate.w / 2, -state.plate.d / 2, 0), new THREE.Vector3(state.plate.w / 2, state.plate.d / 2, 20));
+  const c = new THREE.Vector3(); b.getCenter(c);
+  const r = Math.max(b.getBoundingSphere(new THREE.Sphere()).radius, 5);
+  const d = dir || persp.position.clone().sub(controls.target).normalize();
+  const dist = r / Math.sin(THREE.MathUtils.degToRad(persp.fov / 2)) * 1.1;
+  controls.target.copy(c);
+  persp.position.copy(c).add(d.multiplyScalar(dist));
+  persp.lookAt(c);
+  controls.update();
+}
+const HOME_DIR = () => new THREE.Vector3(0, -1, 0.75).normalize();
+function homeView() {
+  const plateBox = new THREE.Box3(new THREE.Vector3(-state.plate.w / 2, -state.plate.d / 2, 0), new THREE.Vector3(state.plate.w / 2, state.plate.d / 2, 10));
+  const objs = state.objects.filter((m) => m.visible);
+  frameBox(objs.length ? worldBox(objs).union(new THREE.Box3(new THREE.Vector3(-60, -60, 0), new THREE.Vector3(60, 60, 0))) : plateBox, HOME_DIR());
+}
+function frameAll() { homeView(); }
+function frameSel() { frameBox(worldBox(state.selection.length ? state.selection : state.objects)); }
+function viewDir(v) {
+  const dirs = { top: new THREE.Vector3(0, -0.0001, 1), front: new THREE.Vector3(0, -1, 0.0001), right: new THREE.Vector3(1, 0, 0.0001), iso: new THREE.Vector3(1, -1, 0.9) };
+  const objs = state.objects.filter((m) => m.visible);
+  frameBox(objs.length ? worldBox(objs) : new THREE.Box3(new THREE.Vector3(-state.plate.w / 2, -state.plate.d / 2, 0), new THREE.Vector3(state.plate.w / 2, state.plate.d / 2, 10)), dirs[v].normalize());
+}
+function zoom(f) {
+  const off = persp.position.clone().sub(controls.target).multiplyScalar(f);
+  persp.position.copy(controls.target).add(off); controls.update();
+}
+function setOrtho(on) {
+  state.ortho = on;
+  camera = on ? orthoCam : persp;
+  transform.camera = camera;
+  syncOrtho(); requestRender(); buildRibbon();
+}
+function setWire(on) {
+  state.wireframe = on;
+  for (const m of state.objects) m.material.wireframe = on;
+  requestRender(); buildRibbon();
+}
+
+// ====================================================================
+// UI: ribbon
+// ====================================================================
+const TABS = {
+  insert: () => [
+    ...Object.keys(SHAPES).map((k) => btn(ICONS[k], SHAPES[k].label, () => insertShape(k))),
+    sep(),
+    btn(ICONS.text, 'Text', openText, state.tool === 'text'),
+    btn(ICONS.add, 'Add file', importDialog),
+  ],
+  object: () => [
+    btn(ICONS.duplicate, 'Duplicate', duplicate, false, !state.selection.length),
+    btn(ICONS.delete, 'Delete', deleteSel, false, !state.selection.length),
+    btn(ICONS.selectAll, 'Select all', () => setSelection(state.objects.filter((m) => m.visible))),
+    sep(),
+    btn(ICONS.mirrorX, 'Mirror X', () => mirror('x'), false, !state.selection.length),
+    btn(ICONS.mirrorY, 'Mirror Y', () => mirror('y'), false, !state.selection.length),
+    btn(ICONS.mirrorZ, 'Mirror Z', () => mirror('z'), false, !state.selection.length),
+    sep(),
+    btn(ICONS.merge, 'Merge', () => boolean('union'), false, state.selection.length < 2),
+    btn(ICONS.subtract, 'Subtract', () => boolean('subtract'), false, state.selection.length < 2),
+    btn(ICONS.intersect, 'Intersect', () => boolean('intersect'), false, state.selection.length < 2),
+    sep(),
+    btn(ICONS.layflat, 'Lay on face', () => { if (needSel()) setTool(state.tool === 'layflat' ? null : 'layflat'); }, state.tool === 'layflat', !state.selection.length),
+    btn(ICONS.drop, 'Drop to plate', dropSel),
+    btn(ICONS.center, 'Center', centerSel),
+    btn(ICONS.arrange, 'Arrange', arrange),
+  ],
+  edit: () => [
+    btn(ICONS.split, 'Split', openSplit, state.tool === 'split', state.selection.length !== 1),
+    btn(ICONS.simplify, 'Simplify', openSimplify, state.tool === 'simplify', !state.selection.length),
+    btn(ICONS.repair, 'Repair', doRepair, false, !state.selection.length),
+    sep(),
+    btn(ICONS.rotate, 'Rotate X 90°', () => rotate90('x'), false, !state.selection.length),
+    btn(ICONS.rotate, 'Rotate Y 90°', () => rotate90('y'), false, !state.selection.length),
+    btn(ICONS.rotate, 'Rotate Z 90°', () => rotate90('z'), false, !state.selection.length),
+    sep(),
+    field('Snap (mm)', `<select id="snapSel">${[0, 0.5, 1, 2, 5, 10].map((v) => `<option value="${v}" ${state.snap === v ? 'selected' : ''}>${v || 'Off'}</option>`).join('')}</select>`, (el) => {
+      el.querySelector('select').onchange = (e) => { state.snap = +e.target.value; saveSettings(); };
+    }),
+    field('Options', `<label class="rb-check"><input type="checkbox" id="kop" ${state.keepOnPlate ? 'checked' : ''}> Keep objects on plate</label>`, (el) => {
+      el.querySelector('input').onchange = (e) => { state.keepOnPlate = e.target.checked; saveSettings(); };
+    }),
+  ],
+  paint: () => {
+    const cur = state.selection[0] && state.selection[0].userData.color;
+    const sw = document.createElement('div'); sw.className = 'swatches';
+    for (const c of PALETTE) {
+      const b = document.createElement('button'); b.className = 'swatch' + (cur === c ? ' on' : ''); b.style.background = c; b.title = c;
+      b.onclick = () => paint(c); sw.appendChild(b);
+    }
+    return [
+      sw, sep(),
+      field('Custom color', `<input type="color" value="${cur || '#16a34a'}">`, (el) => {
+        el.querySelector('input').onchange = (e) => paint(e.target.value);
+      }),
+      field('', `<div class="note" style="max-width:220px">Colors are saved in the 3MF and show up in Bambu Studio as object colors.</div>`),
+    ];
+  },
+  view: () => [
+    btn(ICONS.home, 'Home', homeView),
+    btn(ICONS.top, 'Top', () => viewDir('top')),
+    btn(ICONS.front, 'Front', () => viewDir('front')),
+    btn(ICONS.right, 'Right', () => viewDir('right')),
+    btn(ICONS.iso, 'Iso', () => viewDir('iso')),
+    sep(),
+    btn(ICONS.persp, state.ortho ? 'Orthographic' : 'Perspective', () => setOrtho(!state.ortho), state.ortho),
+    btn(ICONS.wire, 'Wireframe', () => setWire(!state.wireframe), state.wireframe),
+    btn(ICONS.grid, 'Build plate', () => { state.showGrid = !state.showGrid; plateGroup.visible = state.showGrid; requestRender(); buildRibbon(); }, state.showGrid),
+    sep(),
+    field('Plate size', `<select id="plateSel">
+      ${[['256x256', 'X1 / P1 / A1 (256)'], ['180x180', 'A1 mini (180)'], ['350x320', 'H2D (350×320)'], ['220x220', 'Generic 220']].map(([v, l]) => `<option value="${v}" ${`${state.plate.w}x${state.plate.d}` === v ? 'selected' : ''}>${l}</option>`).join('')}
+    </select>`, (el) => {
+      el.querySelector('select').onchange = (e) => {
+        const [w, d] = e.target.value.split('x').map(Number); state.plate = { w, d }; buildPlate(); saveSettings(); homeView();
+      };
+    }),
+  ],
+  help: () => [
+    btn(ICONS.keys, 'Shortcuts', showShortcuts),
+    btn(ICONS.printer, 'Bambu path', locateBambu),
+    btn(ICONS.update, 'Check for updates', () => api.checkUpdates()),
+    btn(ICONS.info, 'About', async () => ask('Forge3D ' + (await api.version()), 'A fast 3D builder.\n\nRendering only happens when something changes, picking and booleans use BVH acceleration, and heavy jobs run on a background thread.\n\n“Open in Bambu Lab” writes <name>_bambu.3mf next to your file and opens it in Bambu Studio.', ['OK'])),
+  ],
+};
+let currentTab = 'insert';
+function btn(icon, label, fn, on = false, disabled = false) {
+  const b = document.createElement('button');
+  b.className = 'rb' + (on ? ' on' : ''); b.innerHTML = icon + `<span>${label}</span>`; b.disabled = disabled;
+  b.onclick = fn; return b;
+}
+function sep() { const d = document.createElement('div'); d.className = 'rb-sep'; return d; }
+function field(label, html, init) {
+  const d = document.createElement('div'); d.className = 'rb-field';
+  d.innerHTML = (label ? `<span>${label}</span>` : '') + html; if (init) init(d); return d;
+}
+function buildRibbon() {
+  const r = $('#ribbon'); r.replaceChildren(...TABS[currentTab]());
+}
+document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => {
+  currentTab = b.dataset.tab;
+  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('active', x === b));
+  buildRibbon();
+});
+
+// ====================================================================
+// UI: bottom object bar, list, stats
+// ====================================================================
+document.querySelectorAll('#objbar .mode').forEach((b) => b.onclick = () => setMode(b.dataset.mode));
+function setMode(mode) {
+  state.mode = mode;
+  document.querySelectorAll('#objbar .mode').forEach((x) => x.classList.toggle('active', x.dataset.mode === mode));
+  $('#rotBtns').classList.toggle('hidden', mode !== 'rotate');
+  transform.setMode(mode);
+  requestRender();
+}
+document.querySelectorAll('#rotBtns button').forEach((b) => b.onclick = () => rotate90(b.dataset.rot));
+$('#lockBtn').onclick = () => { state.lockRatio = !state.lockRatio; $('#lockBtn').classList.toggle('active', state.lockRatio); };
+$('#dropBtn').onclick = dropSel;
+$('#dupBtn').onclick = duplicate;
+$('#delBtn').onclick = deleteSel;
+
+const sizeInputs = ['x', 'y', 'z'].map((a) => $('#size' + a.toUpperCase()));
+function refreshSizeFields() {
+  if (!state.selection.length) return;
+  const b = drag ? boxFromMatrices() : worldBox(state.selection);
+  const s = new THREE.Vector3(); b.getSize(s);
+  if (drag) selBox.box.copy(b);
+  sizeInputs.forEach((inp, i) => { if (document.activeElement !== inp) inp.value = s.getComponent(i).toFixed(2); });
+}
+sizeInputs.forEach((inp, i) => {
+  const commit = () => {
+    if (!state.selection.length) return;
+    const b = worldBox(state.selection); const s = new THREE.Vector3(); b.getSize(s);
+    const v = parseFloat(inp.value); const cur = s.getComponent(i);
+    if (!(v > 0) || Math.abs(v - cur) < 1e-6) { refreshSizeFields(); return; }
+    const f = v / cur;
+    const S = state.lockRatio ? new THREE.Matrix4().makeScale(f, f, f)
+      : new THREE.Matrix4().makeScale(i === 0 ? f : 1, i === 1 ? f : 1, i === 2 ? f : 1);
+    applyDelta(aroundCenter(S, state.selection, true));
+  };
+  inp.addEventListener('change', commit);
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { commit(); inp.blur(); } e.stopPropagation(); });
+});
+
+function refreshUI() {
+  const has = state.selection.length > 0;
+  $('#objbar').classList.toggle('hidden', !has);
+  refreshSizeFields();
+  refreshList();
+  refreshStats();
+  buildRibbon();
+  $('#hint').classList.toggle('hidden', state.objects.length > 0);
+  updateTitle();
+  requestRender();
+}
+function refreshAll() {
+  if (state.selection.length) { selBox.box.copy(worldBox(state.selection)); }
+  refreshUI();
+}
+
+const EYE = ICONS.eye, EYE_OFF = ICONS.eyeOff;
+function refreshList() {
+  const ul = $('#objlist');
+  ul.replaceChildren(...state.objects.map((m) => {
+    const li = document.createElement('li');
+    li.className = (state.selection.includes(m) ? 'sel' : '') + (m.visible ? '' : ' hid');
+    li.innerHTML = `<span class="dot" style="background:${m.userData.color}"></span><span class="nm" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span><span class="tri">${fmtTri(triCount(m))}</span><button class="vis" title="Show / hide">${m.visible ? EYE : EYE_OFF}</button>`;
+    li.onclick = (e) => {
+      if (e.target.closest('.vis')) return;
+      if (!m.visible) return;
+      if (e.ctrlKey || e.shiftKey) setSelection(state.selection.includes(m) ? state.selection.filter((x) => x !== m) : [...state.selection, m]);
+      else setSelection([m]);
+    };
+    li.ondblclick = async () => {
+      const n = await prompt('Rename', m.name); if (n && n !== m.name) { pushUndo(); m.name = n; refreshAll(); }
+    };
+    li.querySelector('.vis').onclick = () => {
+      pushUndo(); m.visible = !m.visible;
+      if (!m.visible) setSelection(state.selection.filter((x) => x !== m)); else refreshAll();
+    };
+    return li;
+  }));
+}
+const fmtTri = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
+const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+function refreshStats() {
+  const tris = state.objects.reduce((a, m) => a + triCount(m), 0);
+  let s = `${state.objects.length} object${state.objects.length === 1 ? '' : 's'} · ${tris.toLocaleString()} triangles`;
+  if (state.selection.length) {
+    const outside = state.selection.some((m) => { const b = worldBox([m]); return b.min.x < -state.plate.w / 2 - 0.01 || b.max.x > state.plate.w / 2 + 0.01 || b.min.y < -state.plate.d / 2 - 0.01 || b.max.y > state.plate.d / 2 + 0.01; });
+    s += ` · ${state.selection.length} selected` + (outside ? ' · ⚠ outside plate' : '');
+  }
+  $('#stats').textContent = s;
+}
+$('#sideToggle').onclick = () => { $('#side').classList.toggle('collapsed'); };
+
+document.querySelectorAll('#viewctl button').forEach((b) => b.onclick = () => {
+  ({ home: homeView, fit: frameSel, in: () => zoom(0.75), out: () => zoom(1.33) })[b.dataset.view]();
+});
+
+// ====================================================================
+// Menu, modal, toasts, shortcuts
+// ====================================================================
+const menu = $('#menu');
+$('#menuBtn').onclick = () => menu.classList.toggle('hidden');
+menu.onclick = (e) => { if (e.target === menu) menu.classList.add('hidden'); };
+const COMMANDS = {
+  new: newScene, open: openFile, import: importDialog, save, saveas: saveAs,
+  'export-stl': () => exportAs('stl'), 'export-obj': () => exportAs('obj'), 'export-3mf': () => exportAs('3mf'),
+  bambu: openInBambu, 'locate-bambu': locateBambu, exit: () => window.close(),
+};
+menu.querySelectorAll('[data-cmd]').forEach((b) => b.onclick = () => { menu.classList.add('hidden'); COMMANDS[b.dataset.cmd](); });
+$('#bambuBtn').onclick = openInBambu;
+$('#undoBtn').onclick = undo;
+$('#redoBtn').onclick = redo;
+
+async function locateBambu() {
+  const p = await api.locateBambu();
+  toast(p ? `Bambu Studio: ${p}` : 'Bambu Studio not set', !p);
+}
+
+function toast(msg, err = false) {
+  const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.remove(), err ? 4200 : 2600);
+}
+
+function ask(title, msg, buttons) {
+  return new Promise((resolve) => {
+    const modal = $('#modal'); const card = modal.querySelector('.modal-card');
+    card.innerHTML = `<h2>${escapeHtml(title)}</h2><p>${escapeHtml(msg)}</p><div class="row"></div>`;
+    buttons.forEach((label, i) => {
+      const b = document.createElement('button'); b.className = 'btn' + (i === 0 ? ' primary' : ''); b.textContent = label;
+      b.onclick = () => { modal.classList.add('hidden'); resolve(i); };
+      card.querySelector('.row').appendChild(b);
+    });
+    modal.classList.remove('hidden');
+    card.querySelector('.btn').focus();
+  });
+}
+function prompt(title, value) {
+  return new Promise((resolve) => {
+    const modal = $('#modal'); const card = modal.querySelector('.modal-card');
+    card.innerHTML = `<h2>${escapeHtml(title)}</h2><p><input id="pIn" class="dim" style="width:100%;height:32px;background:#151515;color:#fff;border:1px solid #555;border-radius:3px;padding:0 8px"></p><div class="row"><button class="btn" id="pC">Cancel</button><button class="btn primary" id="pO">OK</button></div>`;
+    const inp = card.querySelector('#pIn'); inp.value = value;
+    const done = (v) => { modal.classList.add('hidden'); resolve(v); };
+    card.querySelector('#pO').onclick = () => done(inp.value.trim());
+    card.querySelector('#pC').onclick = () => done(null);
+    inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === 'Enter') done(inp.value.trim()); if (e.key === 'Escape') done(null); };
+    modal.classList.remove('hidden'); inp.focus(); inp.select();
+  });
+}
+
+function showShortcuts() {
+  ask('Keyboard shortcuts', [
+    'Ctrl+N  New scene            Ctrl+O  Open',
+    'Ctrl+S  Save                 Ctrl+Shift+S  Save as',
+    'Ctrl+I  Add model            Ctrl+P  Open in Bambu Lab',
+    'Ctrl+Z / Ctrl+Y  Undo / Redo',
+    'Ctrl+D  Duplicate            Del  Delete',
+    'Ctrl+A  Select all           Esc  Deselect / cancel tool',
+    'W / E / R  Move / Rotate / Scale',
+    'Ctrl+M  Merge     End  Drop to plate     F  Zoom to selection',
+    'Home  Home view   Arrow keys  Nudge 1 mm (Shift = 10 mm)',
+    '',
+    'Mouse: left-drag empty space = orbit, right-drag = pan, wheel = zoom,',
+    'drag an object = move it on the plate, Ctrl+click = multi-select.',
+  ].join('\n'), ['OK']);
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.matches('input, select, textarea')) return;
+  if (!$('#modal').classList.contains('hidden')) return;
+  const k = e.key.toLowerCase();
+  if (e.ctrlKey) {
+    const map = { n: newScene, o: openFile, i: importDialog, s: e.shiftKey ? saveAs : save, p: openInBambu, z: e.shiftKey ? redo : undo, y: redo, d: duplicate, m: () => boolean('union'),
+      a: () => setSelection(state.objects.filter((m) => m.visible)) };
+    if (map[k]) { e.preventDefault(); map[k](); }
+    return;
+  }
+  if (state.busy) return;
+  switch (k) {
+    case 'delete': case 'backspace': deleteSel(); break;
+    case 'escape': if (state.tool) setTool(null); else if (!menu.classList.contains('hidden')) menu.classList.add('hidden'); else setSelection([]); break;
+    case 'w': setMode('translate'); break;
+    case 'e': setMode('rotate'); break;
+    case 'r': setMode('scale'); break;
+    case 'f': frameSel(); break;
+    case 'home': homeView(); break;
+    case 'end': dropSel(); break;
+    case 'alt': e.preventDefault(); menu.classList.toggle('hidden'); break;
+    case 'arrowleft': case 'arrowright': case 'arrowup': case 'arrowdown': {
+      if (!state.selection.length) return;
+      e.preventDefault();
+      const d = e.shiftKey ? 10 : 1;
+      const v = { arrowleft: [-d, 0], arrowright: [d, 0], arrowup: [0, d], arrowdown: [0, -d] }[k];
+      applyDelta(new THREE.Matrix4().makeTranslation(v[0], v[1], 0));
+      break;
+    }
+  }
+});
+
+// drag & drop files
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; $('#drop').classList.remove('hidden'); });
+window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('#drop').classList.add('hidden'); } });
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', async (e) => {
+  e.preventDefault(); dragDepth = 0; $('#drop').classList.add('hidden');
+  const files = await Promise.all([...e.dataTransfer.files].map(async (f) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+  if (!state.objects.length && files.length === 1 && extOf(files[0].name) === '3mf') {
+    await importFiles(files, { replace: true }); state.docName = stem(files[0].name); markClean(); updateTitle();
+  } else importFiles(files);
+});
+
+// ====================================================================
+// Settings & startup
+// ====================================================================
+function saveSettings() {
+  api.setSettings({ plate: state.plate, snap: state.snap, keepOnPlate: state.keepOnPlate });
+}
+
+api.onOpenPath(async (p) => {
+  if (!(await confirmDiscard())) return;
+  openLoaded(await api.readFile(p));
+});
+api.onSaveAndClose(async () => { if (await save()) api.closeNow(); });
+api.onUpdateProgress((label, p) => {
+  if (label === null) { $('#busy').classList.add('hidden'); return; }
+  $('#busy').classList.remove('hidden');
+  setBusy(label, p);
+});
+api.onUpdateBeforeQuit(async () => {
+  const ok = await confirmDiscard();
+  if (!ok) $('#busy').classList.add('hidden');
+  return ok;
+});
+
+(async function init() {
+  const s = await api.getSettings();
+  if (s.plate) state.plate = s.plate;
+  if (typeof s.snap === 'number') state.snap = s.snap;
+  if (typeof s.keepOnPlate === 'boolean') state.keepOnPlate = s.keepOnPlate;
+  buildPlate();
+  homeView();
+  resize();
+  refreshUI();
+  const f = await api.startupFile();
+  if (f) await openLoaded(f);
+})();
+
+// debug hook for automated checks
+window.__forge = { state, insertShape, boolean, doSplit, doSimplify, doRepair, mirror, duplicate, setSelection, arrange, build3mf, openSplit, openText, makeText, loadFont, api, setBusy, busy, job, THREE };
