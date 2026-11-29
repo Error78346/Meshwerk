@@ -6,7 +6,7 @@ const path = require('path');
 
 const root = path.join(__dirname, '..');
 const svg = fs.readFileSync(path.join(root, 'src', 'icon.svg'), 'utf8');
-const sizes = [256, 128, 64, 48, 32, 24, 16];
+const sizes = [1024, 512, 256, 128, 64, 48, 32, 24, 16];
 
 app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false, webPreferences: { offscreen: true } });
@@ -26,9 +26,13 @@ app.whenReady().then(async () => {
   const pngs = dataUrls.map((u) => Buffer.from(u.split(',')[1], 'base64'));
   const out = path.join(root, 'build');
   fs.mkdirSync(out, { recursive: true });
-  fs.writeFileSync(path.join(out, 'icon.png'), pngs[0]);
+  fs.writeFileSync(path.join(out, 'icon.png'), pngs[0]); // 1024px: used for the macOS .icns and Linux icons
+  fs.writeFileSync(path.join(out, 'icon-256.png'), pngs[sizes.indexOf(256)]);
 
-  // ICO container with PNG entries
+  // ICO container with PNG entries (Windows: 256px and below)
+  const icoSizes = sizes.filter((s) => s <= 256);
+  pngs.splice(0, sizes.length - icoSizes.length);
+  sizes.splice(0, sizes.length - icoSizes.length);
   const header = Buffer.alloc(6);
   header.writeUInt16LE(0, 0); header.writeUInt16LE(1, 2); header.writeUInt16LE(pngs.length, 4);
   const dir = Buffer.alloc(16 * pngs.length);

@@ -52,9 +52,9 @@ function iconPath() {
 
 function winOf(e) { return BrowserWindow.fromWebContents(e.sender); }
 
-// default save location, like 3D Builder: C:\Users\<you>\3D Objects
+// default save location, like 3D Builder: C:\Users\<you>\3D Objects (Documents/3D Objects on macOS/Linux)
 function objectsDir() {
-  const dir = path.join(app.getPath('home'), '3D Objects');
+  const dir = process.platform === 'win32' ? path.join(app.getPath('home'), '3D Objects') : path.join(app.getPath('documents'), '3D Objects');
   try { fs.mkdirSync(dir, { recursive: true }); } catch {}
   return dir;
 }
@@ -79,8 +79,10 @@ function createWindow(openPath = null) {
     backgroundColor: '#1e1e1e',
     title: 'Meshwerk',
     icon: iconPath(),
-    titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#1b1b1b', symbolColor: '#e8e8e8', height: 40 },
+    // Windows/Linux: our own dark title bar with native buttons drawn over it; macOS: inset traffic lights
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 14, y: 13 } }
+      : { titleBarStyle: 'hidden', titleBarOverlay: { color: '#1b1b1b', symbolColor: '#e8e8e8', height: 40 } }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -143,6 +145,11 @@ if (!app.requestSingleInstanceLock()) {
     for (const f of files) createWindow(f);
   });
   app.on('window-all-closed', () => app.quit());
+  // macOS delivers double-clicked / dropped-on-dock files through this event instead of argv
+  app.on('open-file', (e, p) => {
+    e.preventDefault();
+    if (app.isReady()) createWindow(p); else app.whenReady().then(() => setTimeout(() => createWindow(p), 0));
+  });
 }
 
 // ---------- IPC ----------
@@ -201,12 +208,17 @@ ipcMain.handle('path:bambu-copy', (_e, p) => {
   return path.join(dir, base + '_bambu.3mf');
 });
 
+// bold system font for 3D text, per platform
 ipcMain.handle('font:load', () => {
-  const fontsDir = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts');
-  for (const f of ['segoeuib.ttf', 'arialbd.ttf', 'arial.ttf', 'segoeui.ttf']) {
-    const p = path.join(fontsDir, f);
-    if (fs.existsSync(p)) return fs.readFileSync(p);
-  }
+  const winFonts = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts');
+  const cands = {
+    win32: ['segoeuib.ttf', 'arialbd.ttf', 'arial.ttf', 'segoeui.ttf'].map((f) => path.join(winFonts, f)),
+    darwin: ['/System/Library/Fonts/Supplemental/Arial Bold.ttf', '/Library/Fonts/Arial Bold.ttf', '/System/Library/Fonts/Supplemental/Verdana Bold.ttf', '/System/Library/Fonts/Supplemental/Arial.ttf'],
+    linux: ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', '/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf', '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf',
+      '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf', '/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf', '/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf',
+      '/usr/share/fonts/noto/NotoSans-Bold.ttf', '/usr/share/fonts/google-noto/NotoSans-Bold.ttf'],
+  }[process.platform] || [];
+  for (const p of cands) if (fs.existsSync(p)) return fs.readFileSync(p);
   return null;
 });
 
@@ -224,45 +236,80 @@ ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle('app:version', () => app.getVersion());
 ipcMain.handle('update:check', (e) => checkForUpdates(winOf(e), { silent: false, settings, saveSettings }));
 
-// ---------- Bambu Studio ----------
+// ---------- Bambu Studio (Windows / macOS / Linux) ----------
+const IS_WIN = process.platform === 'win32', IS_MAC = process.platform === 'darwin';
+
+function onPath(cmd) {
+  try {
+    const out = execFileSync(IS_WIN ? 'where' : 'which', [cmd], { encoding: 'utf8', windowsHide: true }).split(/\r?\n/)[0].trim();
+    return out && fs.existsSync(out) ? out : null;
+  } catch { return null; }
+}
+
 function findBambu() {
-  const cands = [];
-  if (settings.bambuPath) cands.push(settings.bambuPath);
-  const pf = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramW6432, 'C:\\Program Files'];
-  for (const root of pf) if (root) cands.push(path.join(root, 'Bambu Studio', 'bambu-studio.exe'));
-  if (process.env.LOCALAPPDATA) cands.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Bambu Studio', 'bambu-studio.exe'));
+  if (settings.bambuPath && fs.existsSync(settings.bambuPath)) return settings.bambuPath;
+  const home = app.getPath('home');
+  let cands = [];
+  if (IS_WIN) {
+    const pf = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.ProgramW6432, 'C:\\Program Files'];
+    for (const root of pf) if (root) cands.push(path.join(root, 'Bambu Studio', 'bambu-studio.exe'));
+    if (process.env.LOCALAPPDATA) cands.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Bambu Studio', 'bambu-studio.exe'));
+  } else if (IS_MAC) {
+    cands = ['/Applications/BambuStudio.app', '/Applications/Bambu Studio.app', path.join(home, 'Applications', 'BambuStudio.app')];
+  } else {
+    cands = ['/usr/bin/bambu-studio', '/usr/local/bin/bambu-studio', '/opt/bambu-studio/bambu-studio', path.join(home, '.local', 'bin', 'bambu-studio')];
+    // AppImages people keep in their home folder
+    for (const dir of [path.join(home, 'Applications'), path.join(home, 'Downloads'), home]) {
+      try { for (const f of fs.readdirSync(dir)) if (/^bambu.*studio.*\.appimage$/i.test(f)) cands.push(path.join(dir, f)); } catch {}
+    }
+  }
   for (const c of cands) if (c && fs.existsSync(c)) return c;
-  // Registry lookup as a last resort
-  for (const hive of ['HKLM', 'HKCU']) {
-    try {
-      const out = execFileSync('reg', ['query', `${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall`, '/s', '/f', 'Bambu Studio', '/d'], { encoding: 'utf8', windowsHide: true });
-      const m = out.match(/InstallLocation\s+REG_SZ\s+(.+)/i);
-      if (m) {
-        const exe = path.join(m[1].trim().replace(/"/g, ''), 'bambu-studio.exe');
-        if (fs.existsSync(exe)) return exe;
-      }
-    } catch {}
+  if (!IS_MAC) { const p = onPath('bambu-studio'); if (p) return p; }
+  if (process.platform === 'linux') {
+    // Flatpak install
+    try { execFileSync('flatpak', ['info', 'com.bambulab.BambuStudio'], { stdio: 'ignore' }); return 'flatpak:com.bambulab.BambuStudio'; } catch {}
+  }
+  if (IS_WIN) {
+    for (const hive of ['HKLM', 'HKCU']) {
+      try {
+        const out = execFileSync('reg', ['query', `${hive}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall`, '/s', '/f', 'Bambu Studio', '/d'], { encoding: 'utf8', windowsHide: true });
+        const m = out.match(/InstallLocation\s+REG_SZ\s+(.+)/i);
+        if (m) {
+          const exe = path.join(m[1].trim().replace(/"/g, ''), 'bambu-studio.exe');
+          if (fs.existsSync(exe)) return exe;
+        }
+      } catch {}
+    }
   }
   return null;
 }
 
 async function pickBambu(win) {
   const r = await dialog.showOpenDialog(win, {
-    title: 'Locate Bambu Studio (bambu-studio.exe)',
-    properties: ['openFile'],
-    filters: [{ name: 'Bambu Studio', extensions: ['exe'] }],
+    title: 'Locate Bambu Studio',
+    defaultPath: IS_MAC ? '/Applications' : undefined,
+    properties: IS_MAC ? ['openFile', 'treatPackageAsDirectory'] : ['openFile'],
+    filters: IS_WIN ? [{ name: 'Bambu Studio', extensions: ['exe'] }] : IS_MAC ? [{ name: 'Applications', extensions: ['app'] }] : [],
   });
   if (r.canceled || !r.filePaths.length) return null;
   settings.bambuPath = r.filePaths[0]; saveSettings();
   return settings.bambuPath;
 }
 
+function launchBambu(exe, file) {
+  let cmd, args, cwd;
+  if (exe.startsWith('flatpak:')) { cmd = 'flatpak'; args = ['run', exe.slice(8), file]; }
+  else if (IS_MAC && exe.endsWith('.app')) { cmd = 'open'; args = ['-a', exe, file]; }
+  else { cmd = exe; args = [file]; cwd = path.dirname(exe); }
+  const child = spawn(cmd, args, { detached: true, stdio: 'ignore', cwd, windowsHide: false });
+  child.unref();
+}
+
 ipcMain.handle('bambu:open', async (e, filePath) => {
   const exe = findBambu() || await pickBambu(winOf(e));
   if (!exe) return { ok: false, error: 'Bambu Studio was not found.' };
   try {
-    const child = spawn(exe, [filePath], { detached: true, stdio: 'ignore', cwd: path.dirname(exe), windowsHide: false });
-    child.unref();
+    launchBambu(exe, filePath);
     return { ok: true, exe };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };

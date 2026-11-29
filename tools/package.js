@@ -3,6 +3,7 @@
 const { packager } = require('@electron/packager');
 const path = require('path');
 const pkg = require('../package.json');
+const author = (pkg.author && pkg.author.name) || pkg.author;
 
 const root = path.join(__dirname, '..');
 const keep = [/^\/main\.js$/, /^\/preload\.js$/, /^\/updater\.js$/, /^\/package\.json$/, /^\/dist(\/|$)/, /^\/build(\/|$)/];
@@ -20,9 +21,9 @@ packager({
   icon: path.join(root, 'build', 'icon.ico'),
   appVersion: pkg.version,
   buildVersion: pkg.version,
-  appCopyright: `© ${new Date().getFullYear()} ${pkg.author}`,
+  appCopyright: `© ${new Date().getFullYear()} ${author}`,
   win32metadata: {
-    CompanyName: pkg.author,
+    CompanyName: author,
     FileDescription: 'Meshwerk',
     ProductName: 'Meshwerk',
     InternalName: 'Meshwerk',

@@ -1,6 +1,6 @@
 # Meshwerk
 
-A fast 3D builder for Windows with a one-click **Open in Bambu Lab** button.
+A fast 3D builder for Windows with integration with Bambu Studio.
 
 ![icon](build/icon.png)
 
@@ -15,7 +15,7 @@ Grab `Meshwerk-Setup-x.y.z.exe` from the [latest release](https://github.com/Err
 - Move, rotate, scale with gizmo or exact sizes in mm; drag objects on the plate
 - Merge, subtract, intersect, split, simplify, repair, mirror, lay on face, arrange
 - Per-object colors (saved into the 3MF)
-- **Open in Bambu Lab** (Ctrl+P): writes `<name>_bambu.3mf` next to your file and opens it in Bambu Studio
+- **Open in Bambu Studio** (Ctrl+P): writes `<name>_bambu.3mf` next to your file and opens it in Bambu Studio
 - As many windows as you like (Ctrl+Shift+N, or just launch it again) - they share one process, so new windows open instantly
 - Infinite build floor with your printer's bed outlined; middle-drag orbits at any time, right-drag pans
 - Saves to `C:\Users\<you>\3D Objects` by default
@@ -36,9 +36,3 @@ npm install
 npm start            # run from source
 npm run installer    # out/Meshwerk-win32-x64/Meshwerk.exe + release/Meshwerk-Setup-<version>.exe
 ```
-
-### Publishing an update
-
-`npm run release -- "What changed"` (needs the `gh` CLI) bumps the version (patch by default, `--minor` / `--major` for bigger steps), builds the installer, commits, pushes and publishes the release.
-
-Installed copies will offer the update the next time they start.

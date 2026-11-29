@@ -60,19 +60,27 @@ async function checkForUpdates(win, { silent, settings, saveSettings }) {
     }
     const version = rel.tag_name.replace(/^v/i, '');
     if (silent && settings.skipVersion === version) return;
-    const asset = (rel.assets || []).find((a) => /setup.*\.exe$/i.test(a.name));
+    const assets = rel.assets || [];
+    const asset = process.platform === 'win32' ? assets.find((a) => /setup.*\.exe$/i.test(a.name)) : null;
+    // macOS / Linux: no in-place installer, so hand over the right download for this machine
+    const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const download_ = process.platform === 'darwin'
+      ? assets.find((a) => a.name.endsWith('.dmg') && a.name.includes(arch)) || assets.find((a) => a.name.endsWith('.dmg'))
+      : process.platform === 'linux'
+        ? (process.env.APPIMAGE ? assets.find((a) => /\.AppImage$/i.test(a.name)) : null) || assets.find((a) => /\.deb$/i.test(a.name))
+        : null;
     const notes = (rel.body || '').trim().slice(0, 600);
     const r = await dialog.showMessageBox(win, {
       type: 'info',
       title: 'Update available',
       message: `Meshwerk ${version} is available`,
       detail: `You have ${current}.${notes ? '\n\n' + notes : ''}`,
-      buttons: asset ? ['Install and restart', 'Later', 'Skip this version'] : ['Open release page', 'Later', 'Skip this version'],
+      buttons: asset ? ['Install and restart', 'Later', 'Skip this version'] : [download_ ? 'Download' : 'Open release page', 'Later', 'Skip this version'],
       defaultId: 0, cancelId: 1,
     });
     if (r.response === 2) { settings.skipVersion = version; saveSettings(); return; }
     if (r.response !== 0) return;
-    if (!asset) { shell.openExternal(rel.html_url); return; }
+    if (!asset) { shell.openExternal(download_ ? download_.browser_download_url : rel.html_url); return; }
 
     const dest = path.join(app.getPath('temp'), asset.name);
     send(`Downloading Meshwerk ${version}`, 0);

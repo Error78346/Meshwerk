@@ -24,7 +24,7 @@
   <button id="redoBtn" class="tb-btn" title="Redo (Ctrl+Y)"><svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9a5 5 0 0 0 0 10h4"/></svg></button>
   <button id="bambuBtn" title="Copy to <name>_bambu.3mf and open it in Bambu Studio (Ctrl+P)">
     <svg viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="1.5"/><path d="M7 17v4h10v-4"/><path d="M14 13h4"/></svg>
-    <span>Open in Bambu Lab</span>
+    <span>Open in Bambu Studio</span>
   </button>
 </header>
 
@@ -69,46 +69,14 @@
 
     <div id="busy" class="hidden">
       <div class="busy-card">
-        <svg class="forge" viewBox="0 0 120 100" aria-hidden="true">
-          <defs>
-            <linearGradient id="bSteel" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stop-color="#a3abb3"/><stop offset="0.5" stop-color="#5d656d"/><stop offset="1" stop-color="#2c3136"/>
-            </linearGradient>
-            <linearGradient id="bWood" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stop-color="#c58b52"/><stop offset="1" stop-color="#7a4f28"/>
-            </linearGradient>
-            <filter id="bGlow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="3"/></filter>
-          </defs>
-          <!-- anvil -->
-          <path d="M6 64 C20 64 30 62 36 58 L104 58 L104 70 L92 70 C84 72 80 78 79 86 L88 92 L96 92 L96 98 L32 98 L32 92 L40 92 L49 86 C48 78 44 74 36 72 L28 72 C18 71 10 68 6 64 Z"
-                fill="url(#bSteel)" stroke="#121417" stroke-width="2" stroke-linejoin="round"/>
-          <!-- glowing cube -->
-          <g class="cube"><g transform="translate(68 58)">
-            <path class="cube-glow" d="M0 0 L-20 -11 L-20 -35 L0 -46 L20 -35 L20 -11 Z" fill="#45ff7a" filter="url(#bGlow)"/>
-            <path d="M0 0 L-19 -11 L-19 -33 L0 -22 Z" fill="#22c552" stroke="#0b5d26" stroke-width="1.2"/>
-            <path d="M0 0 L19 -11 L19 -33 L0 -22 Z" fill="#14a13f" stroke="#0b5d26" stroke-width="1.2"/>
-            <path d="M0 -22 L-19 -33 L0 -44 L19 -33 Z" fill="#8dffae" stroke="#0b5d26" stroke-width="1.2"/>
-          </g></g>
-          <!-- sparks (fly out on impact) -->
-          <g class="sparks" transform="translate(68 14)">
-            <line style="--dx:-26px;--dy:-14px" x1="0" y1="0" x2="-4" y2="-2"/>
-            <line style="--dx:-18px;--dy:-22px" x1="0" y1="0" x2="-3" y2="-4"/>
-            <line style="--dx:-6px;--dy:-26px" x1="0" y1="0" x2="-1" y2="-4"/>
-            <line style="--dx:8px;--dy:-25px" x1="0" y1="0" x2="1" y2="-4"/>
-            <line style="--dx:20px;--dy:-20px" x1="0" y1="0" x2="3" y2="-3"/>
-            <line style="--dx:28px;--dy:-10px" x1="0" y1="0" x2="4" y2="-1"/>
-            <line style="--dx:-30px;--dy:-4px" x1="0" y1="0" x2="-4" y2="0"/>
-            <line style="--dx:32px;--dy:-2px" x1="0" y1="0" x2="4" y2="0"/>
-            <circle style="--dx:-14px;--dy:-30px" r="1.2"/>
-            <circle style="--dx:16px;--dy:-29px" r="1.2"/>
-          </g>
-          <!-- hammer (pivots at the end of the handle) -->
-          <g class="hammer">
-            <rect x="74" y="5.5" width="42" height="5" rx="2.2" fill="url(#bWood)" stroke="#3b2410" stroke-width="1"/>
-            <rect x="58" y="-4" width="18" height="18" rx="2" fill="url(#bSteel)" stroke="#121417" stroke-width="1.5"/>
-            <rect x="58" y="-4" width="18" height="4" rx="1.5" fill="#c9d0d6"/>
-          </g>
-        </svg>
+        <div class="meshspin" aria-hidden="true">
+          <div class="mcube">
+            <i class="mf front"></i><i class="mf back"></i><i class="mf left"></i>
+            <i class="mf right"></i><i class="mf top"></i><i class="mf bottom"></i>
+            <b class="scan"></b>
+          </div>
+          <div class="mshadow"></div>
+        </div>
         <div class="busy-info">
           <div id="busyLabel">Working…</div>
           <div class="bar"><div id="busyBar"></div></div>
@@ -137,7 +105,7 @@
     <button data-cmd="export-obj"><svg viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 21h16"/></svg>Export OBJ</button>
     <button data-cmd="export-3mf"><svg viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 21h16"/></svg>Export 3MF copy</button>
     <div class="menu-sep"></div>
-    <button data-cmd="bambu" class="accent"><svg viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="1.5"/><path d="M7 17v4h10v-4"/></svg>Open in Bambu Lab<kbd>Ctrl+P</kbd></button>
+    <button data-cmd="bambu" class="accent"><svg viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="1.5"/><path d="M7 17v4h10v-4"/></svg>Open in Bambu Studio<kbd>Ctrl+P</kbd></button>
     <button data-cmd="locate-bambu"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-5-5"/></svg>Set Bambu Studio location…</button>
     <div class="menu-sep"></div>
     <button data-cmd="exit"><svg viewBox="0 0 24 24"><path d="M15 3h5v18h-5M10 17l5-5-5-5M15 12H3"/></svg>Exit</button>

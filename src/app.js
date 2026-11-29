@@ -622,7 +622,7 @@ viewport.addEventListener('pointerdown', (ev) => {
   }
   if (hit) {
     const m = hit.object;
-    if (ev.ctrlKey || ev.shiftKey) {
+    if (ev.ctrlKey || ev.metaKey || ev.shiftKey) {
       if (state.selection.includes(m)) setSelection(state.selection.filter((x) => x !== m));
       else setSelection([...state.selection, m]);
       controls.enabled = false;
@@ -1169,7 +1169,7 @@ async function exportAs(ext) {
   });
 }
 
-// ----- the Bambu Lab button -----
+// ----- the Bambu Studio button -----
 async function openInBambu() {
   if (!state.objects.length) { toast('Add something to the scene first', true); return; }
   if (!state.docPath) {
@@ -1353,7 +1353,7 @@ const TABS = {
     btn(ICONS.keys, 'Shortcuts', showShortcuts),
     btn(ICONS.printer, 'Bambu path', locateBambu),
     btn(ICONS.update, 'Check for updates', () => api.checkUpdates()),
-    btn(ICONS.info, 'About', async () => ask('Meshwerk ' + (await api.version()), 'A fast 3D builder.\n\nRendering only happens when something changes, picking and booleans use BVH acceleration, and heavy jobs run on a background thread.\n\n“Open in Bambu Lab” writes <name>_bambu.3mf next to your file and opens it in Bambu Studio.', ['OK'])),
+    btn(ICONS.info, 'About', async () => ask('Meshwerk ' + (await api.version()), 'A fast 3D builder.\n\nRendering only happens when something changes, picking and booleans use BVH acceleration, and heavy jobs run on every CPU core.\n\n“Open in Bambu Studio” writes <name>_bambu.3mf next to your file and opens it in Bambu Studio.', ['OK'])),
   ],
 };
 let currentTab = 'insert';
@@ -1442,7 +1442,7 @@ function refreshList() {
     li.onclick = (e) => {
       if (e.target.closest('.vis')) return;
       if (!m.visible) return;
-      if (e.ctrlKey || e.shiftKey) setSelection(state.selection.includes(m) ? state.selection.filter((x) => x !== m) : [...state.selection, m]);
+      if (e.ctrlKey || e.metaKey || e.shiftKey) setSelection(state.selection.includes(m) ? state.selection.filter((x) => x !== m) : [...state.selection, m]);
       else setSelection([m]);
     };
     li.ondblclick = async () => {
@@ -1530,7 +1530,7 @@ function showShortcuts() {
     'Ctrl+N  New scene            Ctrl+Shift+N  New window',
     'Ctrl+O  Open',
     'Ctrl+S  Save                 Ctrl+Shift+S  Save as',
-    'Ctrl+I  Add model            Ctrl+P  Open in Bambu Lab',
+    'Ctrl+I  Add model            Ctrl+P  Open in Bambu Studio',
     'Ctrl+Z / Ctrl+Y  Undo / Redo',
     'Ctrl+D  Duplicate            Del  Delete',
     'Ctrl+A  Select all           Esc  Deselect / cancel tool',
@@ -1547,7 +1547,7 @@ window.addEventListener('keydown', (e) => {
   if (e.target.matches('input, select, textarea')) return;
   if (!$('#modal').classList.contains('hidden')) return;
   const k = e.key.toLowerCase();
-  if (e.ctrlKey) {
+  if (e.ctrlKey || e.metaKey) { // Cmd on macOS
     const map = { n: e.shiftKey ? () => api.newWindow() : newScene, o: openFile, i: importDialog, s: e.shiftKey ? saveAs : save, p: openInBambu, z: e.shiftKey ? redo : undo, y: redo, d: duplicate, m: () => boolean('union'),
       a: () => setSelection(state.objects.filter((m) => m.visible)) };
     if (map[k]) { e.preventDefault(); map[k](); }
@@ -1610,6 +1610,13 @@ api.onUpdateBeforeQuit(async () => {
   if (!ok) $('#busy').classList.add('hidden');
   return ok;
 });
+
+// platform look: room for the macOS traffic lights, Cmd instead of Ctrl in labels
+document.body.classList.add('plat-' + api.platform);
+if (api.platform === 'darwin') {
+  document.querySelectorAll('kbd').forEach((k) => { k.textContent = k.textContent.replace(/Ctrl\+/g, '⌘').replace(/Shift\+/g, '⇧'); });
+  document.querySelectorAll('[title]').forEach((el) => { el.title = el.title.replace(/Ctrl\+/g, '⌘'); });
+}
 
 (async function init() {
   const s = await api.getSettings();

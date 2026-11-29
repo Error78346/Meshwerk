@@ -1,12 +1,39 @@
 {
   "name": "meshwerk",
   "productName": "Meshwerk",
-  "version": "1.1.0",
-  "description": "Fast 3D builder with one-click Bambu Lab handoff",
+  "version": "1.2.0",
+  "description": "Fast 3D builder with one-click Bambu Studio integration",
   "main": "main.js",
-  "author": "Error78346",
+  "author": {
+    "name": "Error78346",
+    "email": "Error78346@users.noreply.github.com"
+  },
   "license": "MIT",
+  "homepage": "https://github.com/Error78346/Meshwerk",
   "repository": "https://github.com/Error78346/Meshwerk",
+  "build": {
+    "appId": "com.meshwerk.app",
+    "productName": "Meshwerk",
+    "asar": false,
+    "files": ["main.js", "preload.js", "updater.js", "package.json", "dist/**", "build/**"],
+    "directories": { "output": "release", "buildResources": "build" },
+    "fileAssociations": [{ "ext": ["3mf", "stl", "obj"], "name": "3D model", "role": "Editor" }],
+    "mac": {
+      "target": [{ "target": "dmg", "arch": ["arm64", "x64"] }],
+      "category": "public.app-category.graphics-design",
+      "icon": "build/icon.png",
+      "identity": "-",
+      "artifactName": "Meshwerk-${version}-mac-${arch}.${ext}"
+    },
+    "linux": {
+      "target": ["AppImage", "deb", "tar.gz"],
+      "category": "Graphics",
+      "icon": "build/icon.png",
+      "executableName": "meshwerk",
+      "maintainer": "Error78346 <Error78346@users.noreply.github.com>",
+      "artifactName": "Meshwerk-${version}-linux-${arch}.${ext}"
+    }
+  },
   "meshwerk": {
     "repo": "Error78346/Meshwerk"
   },
@@ -21,6 +48,7 @@
   "devDependencies": {
     "@electron/packager": "^20.3.1",
     "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2",
     "fflate": "^0.8.3",
     "opentype.js": "^1.3.4",

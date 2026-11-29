@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('forge', {
+  platform: process.platform,
   startupFile: () => ipcRenderer.invoke('app:startup-file'),
   newWindow: () => ipcRenderer.invoke('app:new-window'),
   openDialog: (opts) => ipcRenderer.invoke('dialog:open', opts),

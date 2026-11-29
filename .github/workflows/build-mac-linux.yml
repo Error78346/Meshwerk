@@ -1,0 +1,48 @@
+# Builds Meshwerk for macOS and Linux on real runners and attaches the files to the GitHub release.
+# Runs automatically when a release is published (npm run release), or by hand for an existing tag.
+name: Build macOS + Linux
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach to (e.g. v1.2.0)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: --mac
+            files: release/*.dmg
+          - os: ubuntu-latest
+            target: --linux
+            files: release/*.AppImage release/*.deb release/*.tar.gz
+    runs-on: ${{ matrix.os }}
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node build.js
+      - name: Package
+        run: npx electron-builder ${{ matrix.target }} --publish never
+      - name: Attach to release
+        shell: bash
+        run: gh release upload "$TAG" ${{ matrix.files }} --clobber
