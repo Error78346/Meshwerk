@@ -1,14 +1,16 @@
-// Forge3D - Electron main process
-const { app, BrowserWindow, ipcMain, dialog, shell, nativeImage } = require('electron');
+// Forge3D - Electron main process (one process, many windows)
+const { app, BrowserWindow, ipcMain, dialog, shell, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { spawn, execFileSync } = require('child_process');
-const { checkForUpdates } = require('./updater');
+// updater is required lazily (after the first window is up) to keep startup lean
+const checkForUpdates = (...a) => require('./updater').checkForUpdates(...a);
 
 app.setAppUserModelId('com.forge3d.app');
 
 // Performance: let the GPU do the work, skip things we don't need.
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('force_high_performance_gpu'); // use the dedicated GPU on laptops / hybrid systems
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
 app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
@@ -22,15 +24,14 @@ function saveSettings() {
   try { fs.writeFileSync(settingsFile(), JSON.stringify(settings, null, 2)); } catch {}
 }
 
-let win = null;
-let dirty = false;
-let forceClose = false;
-let pendingOpen = null;
+// per-window state, keyed by BrowserWindow
+const winState = new Map(); // win -> { dirty, forceClose, pendingOpen }
+let updateChecked = false;
 
 const MODEL_EXT = ['3mf', 'stl', 'obj', 'ply'];
 
-function fileFromArgv(argv) {
-  return argv.slice(1).find((a) => {
+function filesFromArgv(argv) {
+  return argv.slice(1).filter((a) => {
     const ext = path.extname(a).slice(1).toLowerCase();
     return MODEL_EXT.includes(ext) && fs.existsSync(a);
   });
@@ -44,10 +45,29 @@ function iconPath() {
   return undefined;
 }
 
-function createWindow() {
-  win = new BrowserWindow({
-    width: 1400,
-    height: 900,
+function winOf(e) { return BrowserWindow.fromWebContents(e.sender); }
+
+// default save location, like 3D Builder: C:\Users\<you>\3D Objects
+function objectsDir() {
+  const dir = path.join(app.getPath('home'), '3D Objects');
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  return dir;
+}
+
+function createWindow(openPath = null) {
+  // cascade new windows from the focused one, keeping them on screen
+  const opts = { width: 1400, height: 900 };
+  const from = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().at(-1);
+  if (from && !from.isMaximized() && !from.isFullScreen()) {
+    const b = from.getBounds();
+    const area = screen.getDisplayMatching(b).workArea;
+    let x = b.x + 32, y = b.y + 32;
+    if (x + b.width > area.x + area.width || y + b.height > area.y + area.height) { x = area.x + 20; y = area.y + 20; }
+    Object.assign(opts, { x, y, width: b.width, height: b.height });
+  }
+
+  const win = new BrowserWindow({
+    ...opts,
     minWidth: 900,
     minHeight: 600,
     show: false,
@@ -63,20 +83,28 @@ function createWindow() {
       sandbox: true,
       spellcheck: false,
       backgroundThrottling: true,
+      v8CacheOptions: 'bypassHeatCheck', // cache compiled JS from the first run on
     },
   });
+  winState.set(win, { dirty: false, forceClose: false, pendingOpen: openPath });
+
+  // never stay invisible: show even if the first paint is slow
+  const showTimer = setTimeout(() => { if (!win.isDestroyed() && !win.isVisible()) win.show(); }, 2500);
+  win.once('show', () => clearTimeout(showTimer));
   win.removeMenu();
   win.loadFile(path.join(__dirname, 'dist', 'index.html'));
   win.once('ready-to-show', () => {
     win.show();
-    // quiet update check a few seconds after start (installed builds only)
-    if (app.isPackaged && settings.autoUpdate !== false) {
-      setTimeout(() => checkForUpdates(win, { silent: true, settings, saveSettings }), 4000);
+    // quiet update check once per run, a few seconds after start (installed builds only)
+    if (!updateChecked && app.isPackaged && settings.autoUpdate !== false) {
+      updateChecked = true;
+      setTimeout(() => { if (!win.isDestroyed()) checkForUpdates(win, { silent: true, settings, saveSettings }); }, 4000);
     }
   });
 
   win.on('close', async (e) => {
-    if (forceClose || !dirty) return;
+    const st = winState.get(win);
+    if (!st || st.forceClose || !st.dirty) return;
     e.preventDefault();
     const r = await dialog.showMessageBox(win, {
       type: 'question',
@@ -86,26 +114,28 @@ function createWindow() {
       message: 'Do you want to save changes to your scene?',
     });
     if (r.response === 0) win.webContents.send('app:save-and-close');
-    else if (r.response === 1) { forceClose = true; win.close(); }
+    else if (r.response === 1) { st.forceClose = true; win.close(); }
   });
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => { winState.delete(win); });
+  return win;
 }
 
 if (!app.requestSingleInstanceLock()) {
+  // another Forge3D is running: it opens a new window for us (see second-instance)
   app.quit();
 } else {
+  // every launch (shortcut, "Open with", double-click) gets its own window
   app.on('second-instance', (_e, argv) => {
-    if (!win) return;
-    if (win.isMinimized()) win.restore();
-    win.focus();
-    const f = fileFromArgv(argv);
-    if (f) win.webContents.send('app:open-path', f);
+    const files = filesFromArgv(argv);
+    if (!files.length) { createWindow(); return; }
+    for (const f of files) createWindow(f);
   });
 
   app.whenReady().then(() => {
     loadSettings();
-    pendingOpen = fileFromArgv(process.argv);
-    createWindow();
+    const files = filesFromArgv(process.argv);
+    if (!files.length) createWindow();
+    for (const f of files) createWindow(f);
   });
   app.on('window-all-closed', () => app.quit());
 }
@@ -116,18 +146,22 @@ function readModel(p) {
   return { path: p, name: path.basename(p), data: buf };
 }
 
-ipcMain.handle('app:startup-file', () => {
-  const f = pendingOpen; pendingOpen = null;
+ipcMain.handle('app:startup-file', (e) => {
+  const st = winState.get(winOf(e));
+  const f = st && st.pendingOpen;
+  if (st) st.pendingOpen = null;
   if (!f) return null;
   try { return readModel(f); } catch { return null; }
 });
 
-ipcMain.handle('dialog:open', async (_e, opts = {}) => {
-  const r = await dialog.showOpenDialog(win, {
+ipcMain.handle('app:new-window', () => { createWindow(); });
+
+ipcMain.handle('dialog:open', async (e, opts = {}) => {
+  const r = await dialog.showOpenDialog(winOf(e), {
     title: opts.title || 'Open',
     properties: opts.multi ? ['openFile', 'multiSelections'] : ['openFile'],
     filters: [{ name: '3D models', extensions: MODEL_EXT }, { name: 'All files', extensions: ['*'] }],
-    defaultPath: settings.lastDir,
+    defaultPath: settings.lastDir || objectsDir(),
   });
   if (r.canceled || !r.filePaths.length) return [];
   settings.lastDir = path.dirname(r.filePaths[0]); saveSettings();
@@ -136,14 +170,13 @@ ipcMain.handle('dialog:open', async (_e, opts = {}) => {
 
 ipcMain.handle('file:read', (_e, p) => readModel(p));
 
-ipcMain.handle('dialog:save', async (_e, { defaultName, ext }) => {
-  const r = await dialog.showSaveDialog(win, {
+ipcMain.handle('dialog:save', async (e, { defaultName, ext }) => {
+  const r = await dialog.showSaveDialog(winOf(e), {
     title: 'Save as',
-    defaultPath: path.join(settings.lastDir || app.getPath('documents'), defaultName),
+    defaultPath: path.join(objectsDir(), defaultName),
     filters: [{ name: ext.toUpperCase() + ' file', extensions: [ext] }],
   });
   if (r.canceled || !r.filePath) return null;
-  settings.lastDir = path.dirname(r.filePath); saveSettings();
   return r.filePath;
 });
 
@@ -175,12 +208,16 @@ ipcMain.handle('font:load', () => {
 ipcMain.handle('settings:get', () => settings);
 ipcMain.handle('settings:set', (_e, patch) => { Object.assign(settings, patch); saveSettings(); return settings; });
 
-ipcMain.on('app:dirty', (_e, d) => { dirty = !!d; });
-ipcMain.on('app:title', (_e, t) => { if (win) win.setTitle(t); });
-ipcMain.on('app:close-now', () => { forceClose = true; if (win) win.close(); });
+ipcMain.on('app:dirty', (e, d) => { const st = winState.get(winOf(e)); if (st) st.dirty = !!d; });
+ipcMain.on('app:title', (e, t) => { const w = winOf(e); if (w) w.setTitle(t); });
+ipcMain.on('app:close-now', (e) => {
+  const w = winOf(e); if (!w) return;
+  const st = winState.get(w); if (st) st.forceClose = true;
+  w.close();
+});
 ipcMain.handle('shell:reveal', (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle('app:version', () => app.getVersion());
-ipcMain.handle('update:check', () => checkForUpdates(win, { silent: false, settings, saveSettings }));
+ipcMain.handle('update:check', (e) => checkForUpdates(winOf(e), { silent: false, settings, saveSettings }));
 
 // ---------- Bambu Studio ----------
 function findBambu() {
@@ -204,18 +241,20 @@ function findBambu() {
   return null;
 }
 
-ipcMain.handle('bambu:open', async (_e, filePath) => {
-  let exe = findBambu();
-  if (!exe) {
-    const r = await dialog.showOpenDialog(win, {
-      title: 'Locate Bambu Studio (bambu-studio.exe)',
-      properties: ['openFile'],
-      filters: [{ name: 'Bambu Studio', extensions: ['exe'] }],
-    });
-    if (r.canceled || !r.filePaths.length) return { ok: false, error: 'Bambu Studio was not found.' };
-    exe = r.filePaths[0];
-    settings.bambuPath = exe; saveSettings();
-  }
+async function pickBambu(win) {
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Locate Bambu Studio (bambu-studio.exe)',
+    properties: ['openFile'],
+    filters: [{ name: 'Bambu Studio', extensions: ['exe'] }],
+  });
+  if (r.canceled || !r.filePaths.length) return null;
+  settings.bambuPath = r.filePaths[0]; saveSettings();
+  return settings.bambuPath;
+}
+
+ipcMain.handle('bambu:open', async (e, filePath) => {
+  const exe = findBambu() || await pickBambu(winOf(e));
+  if (!exe) return { ok: false, error: 'Bambu Studio was not found.' };
   try {
     const child = spawn(exe, [filePath], { detached: true, stdio: 'ignore', cwd: path.dirname(exe), windowsHide: false });
     child.unref();
@@ -225,14 +264,5 @@ ipcMain.handle('bambu:open', async (_e, filePath) => {
   }
 });
 
-ipcMain.handle('bambu:locate', async () => {
-  const r = await dialog.showOpenDialog(win, {
-    title: 'Locate Bambu Studio (bambu-studio.exe)',
-    properties: ['openFile'],
-    filters: [{ name: 'Bambu Studio', extensions: ['exe'] }],
-  });
-  if (r.canceled || !r.filePaths.length) return settings.bambuPath || findBambu();
-  settings.bambuPath = r.filePaths[0]; saveSettings();
-  return settings.bambuPath;
-});
+ipcMain.handle('bambu:locate', async (e) => (await pickBambu(winOf(e))) || settings.bambuPath || findBambu());
 ipcMain.handle('bambu:path', () => findBambu());

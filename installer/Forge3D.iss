@@ -44,6 +44,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 Name: "openwith"; Description: "Add Forge3D to ""Open with"" for 3MF, STL and OBJ files"; GroupDescription: "File types:"
 
+[InstallDelete]
+; 1.0.0 shipped the app as resources\app.asar; Electron would keep loading it over the new folder
+Type: files; Name: "{app}\resources\app.asar"
+Type: filesandordirs; Name: "{app}\resources\app"
+
 [Files]
 Source: "..\out\Forge3D-win32-x64\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 

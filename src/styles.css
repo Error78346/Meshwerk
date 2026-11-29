@@ -89,7 +89,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 #viewctl button { width: 34px; height: 34px; border-radius: 4px; display: grid; place-items: center; }
 #viewctl button:hover { background: #3a3a3a; }
 #viewctl svg { width: 18px; height: 18px; }
-#stats { position: absolute; left: 12px; bottom: 10px; color: #cfd3d6; font-size: 11px; text-shadow: 0 1px 2px #000; pointer-events: none; }
+#stats { position: absolute; left: 12px; bottom: 12px; color: #e4e7e9; font-size: 11px; pointer-events: none; background: rgba(24,24,24,.78); padding: 4px 9px; border-radius: 4px; }
+#stats:empty { display: none; }
 
 #toolpanel { top: 14px; left: 14px; width: 270px; padding: 12px 14px; }
 #toolpanel h3 { margin: 0 0 10px; font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 8px; }

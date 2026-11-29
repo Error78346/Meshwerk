@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, MeshBVH } from 'three-mesh-bvh';
 import { ICONS } from './icons.js';
 import { SHAPES, makeShape, loadFont, makeText } from './shapes.js';
 
@@ -65,7 +65,8 @@ const fill = new THREE.DirectionalLight(0xffffff, 0.5); fill.position.set(-1, 1,
 
 const controls = new OrbitControls(persp, renderer.domElement);
 controls.enableDamping = false;
-controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.PAN, RIGHT: THREE.MOUSE.PAN };
+// middle-drag always orbits (even while a tool like Lay on face owns the left button)
+controls.mouseButtons = { LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.ROTATE, RIGHT: THREE.MOUSE.PAN };
 controls.zoomToCursor = true;
 controls.screenSpacePanning = true;
 controls.addEventListener('change', () => { syncOrtho(); requestRender(); });
@@ -81,7 +82,7 @@ let renderQueued = false;
 function requestRender() {
   if (renderQueued) return;
   renderQueued = true;
-  requestAnimationFrame(() => { renderQueued = false; renderer.render(scene, camera); });
+  requestAnimationFrame(() => { renderQueued = false; updateFloor(); renderer.render(scene, camera); });
 }
 transform.addEventListener('change', requestRender);
 transform.addEventListener('dragging-changed', (e) => { controls.enabled = !e.value; });
@@ -112,26 +113,66 @@ function syncOrtho() {
 // ---------- build plate ----------
 const plateGroup = new THREE.Group();
 scene.add(plateGroup);
+const floorMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+  uniforms: {
+    uCam: { value: new THREE.Vector3() },
+    uFade: { value: 1000 },
+    uPlate: { value: new THREE.Vector2(128, 128) },
+  },
+  vertexShader: /* glsl */`
+    varying vec3 vWorld;
+    void main() {
+      vec4 wp = modelMatrix * vec4(position, 1.0);
+      vWorld = wp.xyz;
+      gl_Position = projectionMatrix * viewMatrix * wp;
+    }`,
+  fragmentShader: /* glsl */`
+    uniform vec3 uCam; uniform float uFade; uniform vec2 uPlate;
+    varying vec3 vWorld;
+    float gridLine(vec2 p, float size, float width) {
+      vec2 c = p / size;
+      vec2 g = abs(fract(c - 0.5) - 0.5) / (fwidth(c) * width);
+      return 1.0 - min(min(g.x, g.y), 1.0);
+    }
+    void main() {
+      vec2 p = vWorld.xy;
+      float minor = gridLine(p, 10.0, 1.0);
+      float major = gridLine(p, 50.0, 1.4);
+      float dist = length(p - uCam.xy);
+      float fade = 1.0 - smoothstep(uFade * 0.35, uFade, dist);
+      bool onBed = abs(p.x) <= uPlate.x && abs(p.y) <= uPlate.y;
+      vec3 base = onBed ? vec3(0.86, 0.91, 0.87) : vec3(0.80, 0.82, 0.83);
+      vec3 col = mix(base, vec3(0.50, 0.57, 0.53), max(minor * 0.55, major * 0.9));
+      float a = (onBed ? 0.93 : 0.80) * fade;
+      if (a < 0.003) discard;
+      gl_FragColor = vec4(col, a);
+    }`,
+});
+// keep the fade centred on what you're looking at
+function updateFloor() {
+  const cam = camera;
+  floorMat.uniforms.uCam.value.copy(controls.target);
+  const dist = cam.position.distanceTo(controls.target);
+  floorMat.uniforms.uFade.value = Math.max(300, dist * 1.8);
+}
 function buildPlate() {
   plateGroup.clear();
   const { w, d } = state.plate;
-  const base = new THREE.Mesh(
-    new THREE.PlaneGeometry(w, d),
-    new THREE.MeshBasicMaterial({ color: 0xe6ebe7, transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 })
-  );
-  base.renderOrder = -2;
-  base.userData.plate = true;
-  plateGroup.add(base);
-  const minor = [], major = [];
-  for (let x = -w / 2; x <= w / 2 + 1e-6; x += 10) ((Math.round(x + w / 2) % 50) === 0 ? major : minor).push(x, -d / 2, 0.01, x, d / 2, 0.01);
-  for (let y = -d / 2; y <= d / 2 + 1e-6; y += 10) ((Math.round(y + d / 2) % 50) === 0 ? major : minor).push(-w / 2, y, 0.01, w / 2, y, 0.01);
+  // infinite floor: one big quad, grid drawn per-pixel on the GPU and faded with distance
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(200000, 200000), floorMat);
+  floorMat.uniforms.uPlate.value.set(w / 2, d / 2);
+  floor.renderOrder = -2;
+  floor.frustumCulled = false;
+  plateGroup.add(floor);
   const lines = (arr, color, opacity) => {
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
     const l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }));
     l.renderOrder = -1; return l;
   };
-  plateGroup.add(lines(minor, 0x9aa89e, 0.55));
-  plateGroup.add(lines(major, 0x6f8476, 0.8));
   const border = [-w / 2, -d / 2, 0.02, w / 2, -d / 2, 0.02, w / 2, -d / 2, 0.02, w / 2, d / 2, 0.02, w / 2, d / 2, 0.02, -w / 2, d / 2, 0.02, -w / 2, d / 2, 0.02, -w / 2, -d / 2, 0.02];
   plateGroup.add(lines(border, 0x16a34a, 1));
   // little front marker
@@ -155,22 +196,45 @@ scene.add(splitPlane);
 // ====================================================================
 // Worker jobs + busy UI (hammer + anvil)
 // ====================================================================
-const worker = new Worker('worker.js');
-let jobSeq = 0;
-const jobs = new Map();
-worker.onmessage = (e) => {
-  const m = e.data; const j = jobs.get(m.id); if (!j) return;
-  if (m.progress !== undefined) { setBusy(m.label, m.progress); return; }
-  jobs.delete(m.id);
-  if (m.error) j.reject(new Error(m.error)); else j.resolve(m.result);
-};
-function job(type, payload, transfers = []) {
+// One worker per core (minus one for the UI). Jobs queue up and run in parallel.
+const CORES = Math.max(2, Math.min(32, (navigator.hardwareConcurrency || 4) - 1));
+const pool = { workers: [], idle: [], queue: [], seq: 0, jobs: new Map() };
+function spawnWorker() {
+  const w = new Worker('worker.js');
+  w.onmessage = (e) => {
+    const m = e.data; const j = pool.jobs.get(m.id); if (!j) return;
+    if (m.progress !== undefined) { if (j.onProgress) j.onProgress(m.progress); return; }
+    pool.jobs.delete(m.id);
+    if (m.error) j.reject(new Error(m.error)); else j.resolve(m.result);
+    pool.idle.push(w); pump();
+  };
+  pool.workers.push(w);
+  return w;
+}
+function pump() {
+  while (pool.queue.length) {
+    let w = pool.idle.pop();
+    if (!w && pool.workers.length < CORES) w = spawnWorker();
+    if (!w) return;
+    const t = pool.queue.shift();
+    pool.jobs.set(t.id, t);
+    w.postMessage({ id: t.id, type: t.type, payload: t.payload }, t.transfers);
+  }
+}
+function job(type, payload, transfers = [], onProgress = null) {
   return new Promise((resolve, reject) => {
-    const id = ++jobSeq;
-    jobs.set(id, { resolve, reject });
-    worker.postMessage({ id, type, payload }, transfers);
+    pool.queue.push({ id: ++pool.seq, type, payload, transfers, onProgress, resolve, reject });
+    pump();
   });
 }
+// progress for n parallel jobs -> one bar
+function tracker(label, n) {
+  const parts = new Array(n).fill(0);
+  setBusy(label, 0);
+  return (i) => (p) => { parts[i] = p; setBusy(label, parts.reduce((a, b) => a + b, 0) / n); };
+}
+// warm a few workers up front so the first job starts instantly
+requestIdleCallback(() => { while (pool.workers.length < Math.min(CORES, 4)) pool.idle.push(spawnWorker()); });
 
 let busyTimer = null, busyShownAt = 0, busyDepth = 0;
 function setBusy(label, p) {
@@ -228,11 +292,19 @@ function geometryFromArrays(r) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(r.position, 3));
   if (r.normal) g.setAttribute('normal', new THREE.BufferAttribute(r.normal, 3)); else g.computeVertexNormals();
+  if (r.bvh) {
+    // centred + BVH already built on a worker core
+    g.boundsTree = MeshBVH.deserialize(r.bvh, g, { setIndex: true });
+    g.userData.center = new THREE.Vector3().fromArray(r.center);
+    g.computeBoundingBox(); g.computeBoundingSphere();
+  }
   return g;
 }
 
 function createObject(geometry, { name, color, position, keepWorld } = {}) {
-  const c = prepGeometry(geometry);
+  let c;
+  if (geometry.userData.center) { c = geometry.userData.center; delete geometry.userData.center; }
+  else c = prepGeometry(geometry);
   const mesh = new THREE.Mesh(geometry, makeMaterial(color || DEFAULT_COLORS[(nextId - 1) % DEFAULT_COLORS.length]));
   mesh.userData.id = nextId++;
   mesh.name = name || 'Object ' + mesh.userData.id;
@@ -544,8 +616,9 @@ viewport.addEventListener('pointerdown', (ev) => {
   const hit = pick(ev);
   down = { x: ev.clientX, y: ev.clientY, hit, moved: false };
   if (state.tool === 'layflat') {
-    if (hit) layFlat(hit);
-    controls.enabled = false; return;
+    // clicking a face lays it flat; dragging empty space still orbits
+    if (hit) { layFlat(hit); controls.enabled = false; } else down = { x: ev.clientX, y: ev.clientY, hit: null, moved: false, gizmo: true };
+    return;
   }
   if (hit) {
     const m = hit.object;
@@ -698,7 +771,18 @@ async function boolean(op) {
   await busy(`${verb} ${sel.length} objects`, async () => {
     const items = sel.map(localItem);
     try {
-      const [r] = await job('csg', { op, items }, itemTransfers(items));
+      const t0 = performance.now();
+      let r;
+      if (op === 'subtract') {
+        // A − (B ∪ C ∪ …): the cutters are unioned in parallel first
+        const cutters = items.slice(1);
+        const cutter = cutters.length > 1 ? await reduceCsg('union', cutters, `${verb}: combining ${cutters.length} cutters`, false) : cutters[0];
+        setBusy(`${verb}`, null);
+        [r] = await job('csg', { op, items: [items[0], cutter], final: true }, itemTransfers([items[0], cutter]));
+      } else {
+        r = await reduceCsg(op, items, `${verb} ${items.length} objects`, true);
+      }
+      console.log(`${op} of ${items.length} objects: ${Math.round(performance.now() - t0)} ms on up to ${CORES} cores`);
       pushUndo();
       const keep = sel[0];
       const m = createObject(geometryFromArrays(r), { name: keep.name, color: keep.userData.color, keepWorld: true });
@@ -709,12 +793,42 @@ async function boolean(op) {
   });
 }
 
+// Pairwise tree reduction: n objects -> ceil(log2 n) rounds, each round's pairs run on separate cores.
+async function reduceCsg(op, items, label, final) {
+  let level = items;
+  const total = items.length - 1;
+  let done = 0, round = 0;
+  while (level.length > 1) {
+    round++;
+    const pairs = [];
+    const next = [];
+    for (let i = 0; i < level.length; i += 2) {
+      if (i + 1 < level.length) pairs.push([level[i], level[i + 1]]); else next.push(level[i]);
+    }
+    const last = level.length === 2;
+    const partial = new Array(pairs.length).fill(0);
+    const show = () => setBusy(`${label} · round ${round}, ${pairs.length} on ${Math.min(pairs.length, CORES)} core${pairs.length > 1 ? 's' : ''}`, (done + partial.reduce((a, b) => a + b, 0)) / total);
+    show();
+    const results = await Promise.all(pairs.map(([a, b], i) =>
+      job('csg', { op, items: [a, b], final: final && last }, itemTransfers([a, b]), (p) => { partial[i] = p; show(); })
+        .then(([r]) => { done++; partial[i] = 0; show(); return r; })));
+    level = [...results, ...next];
+  }
+  return level[0];
+}
+
 async function doSplit(z, keep) {
   const m = state.selection[0];
   await busy('Splitting', async () => {
-    const item = localItem(m);
     try {
-      const parts = await job('split', { item, z, keep }, itemTransfers([item]));
+      // top and bottom are cut at the same time on two cores
+      const sides = keep === 'both' ? ['top', 'bottom'] : [keep];
+      const tr = tracker(`Splitting on ${sides.length} core${sides.length > 1 ? 's' : ''}`, sides.length);
+      const parts = (await Promise.all(sides.map((part, i) => {
+        const item = localItem(m);
+        return job('split', { item, z, part }, itemTransfers([item]), tr(i));
+      }))).flat();
+      if (!parts.length) throw new Error('The cut plane does not pass through the object.');
       pushUndo();
       const made = parts.map((p) => createObject(geometryFromArrays(p), { name: `${m.name} (${p.part})`, color: m.userData.color, keepWorld: true }));
       removeObjects([m]);
@@ -733,22 +847,29 @@ async function doSimplify(ratio) {
   const targets = state.selection.slice();
   await busy('Simplifying', async () => {
     pushUndo();
-    for (const m of targets) {
-      const item = localItem(m);
-      try {
-        const before = triCount(m);
-        const [r] = await job('simplify', { item: { ...item, matrix: null }, ratio }, itemTransfers([item]));
-        const g = geometryFromArrays(r);
-        const off = prepGeometry(g);
-        m.geometry = g;
-        // keep the object where it was (prepGeometry recenters)
-        m.position.add(off.multiply(m.scale).applyQuaternion(m.quaternion));
-        m.updateMatrixWorld(true);
-        toast(`${m.name}: ${before.toLocaleString()} → ${triCount(m).toLocaleString()} triangles`);
-      } catch (e) { toast(e.message, true); }
-    }
+    await perObject(targets, 'simplify', { ratio }, `Simplifying ${targets.length} object${targets.length > 1 ? 's' : ''}`, (m, r, before) =>
+      toast(`${m.name}: ${before.toLocaleString()} → ${triCount(m).toLocaleString()} triangles`));
     updateGizmo(); refreshAll();
   });
+}
+
+// run a mesh job for each object in parallel (one core each), then swap the geometry in place
+async function perObject(targets, type, extra, label, onDone) {
+  const tr = tracker(label, targets.length);
+  await Promise.all(targets.map(async (m, i) => {
+    const item = localItem(m);
+    const before = triCount(m);
+    try {
+      const [r] = await job(type, { item: { ...item, matrix: null }, ...extra }, itemTransfers([item]), tr(i));
+      const g = geometryFromArrays(r);
+      const off = g.userData.center; delete g.userData.center;
+      m.geometry = g;
+      // keep the object where it was (the result comes back re-centred)
+      m.position.add(off.multiply(m.scale).applyQuaternion(m.quaternion));
+      m.updateMatrixWorld(true);
+      onDone(m, r, before);
+    } catch (e) { toast(`${m.name}: ${e.message}`, true); }
+  }));
 }
 
 async function doRepair() {
@@ -756,15 +877,8 @@ async function doRepair() {
   const targets = state.selection.slice();
   await busy('Repairing', async () => {
     pushUndo();
-    for (const m of targets) {
-      const item = localItem(m);
-      try {
-        const [r] = await job('repair', { item: { ...item, matrix: null } }, itemTransfers([item]));
-        const g = geometryFromArrays(r); const off = prepGeometry(g);
-        m.geometry = g; m.position.add(off.multiply(m.scale).applyQuaternion(m.quaternion)); m.updateMatrixWorld(true);
-        toast(r.removed ? `${m.name}: removed ${r.removed.toLocaleString()} bad triangles` : `${m.name}: no problems found`);
-      } catch (e) { toast(e.message, true); }
-    }
+    await perObject(targets, 'repair', {}, `Repairing ${targets.length} object${targets.length > 1 ? 's' : ''}`, (m, r) =>
+      toast(r.removed ? `${m.name}: removed ${r.removed.toLocaleString()} bad triangles` : `${m.name}: no problems found`));
     updateGizmo(); refreshAll();
   });
 }
@@ -876,22 +990,25 @@ const stem = (n) => n.replace(/\.[^.]+$/, '');
 
 async function importFiles(files, { replace = false } = {}) {
   if (!files.length) return;
-  await busy(`Opening ${files[0].name}`, async () => {
-    const made = [];
-    for (const f of files) {
+  const label = files.length > 1 ? `Opening ${files.length} files` : `Opening ${files[0].name}`;
+  await busy(label, async () => {
+    // every file parses (and builds its BVH) on its own core
+    const tr = tracker(label, files.length);
+    const results = await Promise.all(files.map(async (f, i) => {
       try {
         const ext = extOf(f.name);
         const data = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data);
-        if (ext === '3mf') made.push(...await parse3mf(data, f.name));
-        else if (['stl', 'obj', 'ply'].includes(ext)) {
+        if (ext === '3mf') return await parse3mf(data, f.name, tr(i));
+        if (['stl', 'obj', 'ply'].includes(ext)) {
           const copy = data.slice();
-          const [r] = await job('parse', { ext, data: copy, name: f.name }, [copy.buffer]);
-          setBusy(`Indexing ${f.name}`, 0.85);
-          await nextFrame();
-          made.push(createObject(geometryFromArrays(r), { name: stem(f.name) }));
-        } else toast(`Unsupported file: ${f.name}`, true);
+          const [r] = await job('parse', { ext, data: copy, name: f.name }, [copy.buffer], tr(i));
+          return [createObject(geometryFromArrays(r), { name: stem(f.name) })];
+        }
+        toast(`Unsupported file: ${f.name}`, true);
       } catch (e) { console.error(e); toast(`Could not open ${f.name}: ${e.message}`, true); }
-    }
+      return [];
+    }));
+    const made = results.flat();
     if (!made.length) return;
     if (replace) { clearScene(); } else pushUndo();
     const fromProject = made.some((m) => m.userData.fromProject);
@@ -903,13 +1020,13 @@ async function importFiles(files, { replace = false } = {}) {
   });
 }
 
-async function parse3mf(data, name) {
-  setBusy(`Reading ${name}`, 0.3);
+async function parse3mf(data, name, onProgress = () => {}) {
+  onProgress(0.1);
   const group = new ThreeMFLoader().parse(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
   group.updateMatrixWorld(true);
-  const out = [];
-  setBusy(`Preparing ${name}`, 0.6);
+  onProgress(0.4);
   await nextFrame();
+  const pending = [];
   const roots = group.children.length ? group.children : [group];
   for (const root of roots) {
     const geos = []; let color = null;
@@ -932,8 +1049,14 @@ async function parse3mf(data, name) {
     if (!geos.length) continue;
     const g = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
     if (color === '#ffffff') color = null;
-    out.push(createObject(g, { name: root.name || stem(name), color, keepWorld: true }));
+    // centre + BVH for each object on its own core
+    const item = { position: new Float32Array(g.attributes.position.array), normal: new Float32Array(g.attributes.normal.array) };
+    const objName = root.name || stem(name);
+    pending.push(job('prep', { item }, itemTransfers([item]))
+      .then(([r]) => createObject(geometryFromArrays(r), { name: objName, color, keepWorld: true })));
   }
+  const out = await Promise.all(pending);
+  onProgress(1);
   if (!out.length) throw new Error('no meshes found (Bambu project files with external parts may need exporting as plain 3MF)');
   // Coordinates are usually plate-corner based (0..W). Bring them to our centered plate.
   const b = worldBox(out); const c = new THREE.Vector3(); b.getCenter(c);
@@ -989,19 +1112,24 @@ async function importDialog() {
   await importFiles(files);
 }
 
+// local mesh + matrix; the workers do the world transform themselves
 function exportPayload() {
-  return state.objects.filter((m) => m.visible).map((m) => {
-    const w = worldArrays(m);
-    return { name: m.name, color: m.userData.color, position: new Float32Array(w.position) };
-  });
+  return state.objects.filter((m) => m.visible).map((m) => ({ name: m.name, color: m.userData.color, ...localItem(m) }));
 }
 
 async function build3mf(withThumb = true) {
   const objects = exportPayload();
-  const thumbnail = withThumb ? await makeThumbnail() : null;
-  const transfers = objects.map((o) => o.position.buffer);
+  const thumbP = withThumb ? makeThumbnail() : Promise.resolve(null);
+  const ox = state.plate.w / 2, oy = state.plate.d / 2;
+  // each object is welded + written to XML on its own core
+  const tr = tracker(`Saving ${objects.length} object${objects.length > 1 ? 's' : ''}`, objects.length + 1);
+  const chunks = await Promise.all(objects.map((o, oi) =>
+    job('objXml', { o, oi, ox, oy }, itemTransfers([o]), tr(oi)).then((r) => r.bytes)));
+  const thumbnail = await thumbP;
+  const meta = objects.map((o) => ({ name: o.name, color: o.color }));
+  const transfers = chunks.map((c) => c.buffer);
   if (thumbnail) transfers.push(thumbnail.buffer);
-  const r = await job('export3mf', { objects, thumbnail, plateOffset: [state.plate.w / 2, state.plate.d / 2] }, transfers);
+  const r = await job('pack3mf', { meta, chunks, thumbnail, ox, oy }, transfers, tr(objects.length));
   return r.bytes;
 }
 
@@ -1033,7 +1161,7 @@ async function exportAs(ext) {
     if (ext === '3mf') bytes = await build3mf();
     else {
       const objects = exportPayload();
-      const r = await job(ext === 'stl' ? 'exportStl' : 'exportObj', { objects }, objects.map((o) => o.position.buffer));
+      const r = await job(ext === 'stl' ? 'exportStl' : 'exportObj', { objects }, itemTransfers(objects));
       bytes = r.bytes;
     }
     await api.writeFile(p, bytes);
@@ -1351,7 +1479,7 @@ const menu = $('#menu');
 $('#menuBtn').onclick = () => menu.classList.toggle('hidden');
 menu.onclick = (e) => { if (e.target === menu) menu.classList.add('hidden'); };
 const COMMANDS = {
-  new: newScene, open: openFile, import: importDialog, save, saveas: saveAs,
+  new: newScene, newwin: () => api.newWindow(), open: openFile, import: importDialog, save, saveas: saveAs,
   'export-stl': () => exportAs('stl'), 'export-obj': () => exportAs('obj'), 'export-3mf': () => exportAs('3mf'),
   bambu: openInBambu, 'locate-bambu': locateBambu, exit: () => window.close(),
 };
@@ -1399,7 +1527,8 @@ function prompt(title, value) {
 
 function showShortcuts() {
   ask('Keyboard shortcuts', [
-    'Ctrl+N  New scene            Ctrl+O  Open',
+    'Ctrl+N  New scene            Ctrl+Shift+N  New window',
+    'Ctrl+O  Open',
     'Ctrl+S  Save                 Ctrl+Shift+S  Save as',
     'Ctrl+I  Add model            Ctrl+P  Open in Bambu Lab',
     'Ctrl+Z / Ctrl+Y  Undo / Redo',
@@ -1419,7 +1548,7 @@ window.addEventListener('keydown', (e) => {
   if (!$('#modal').classList.contains('hidden')) return;
   const k = e.key.toLowerCase();
   if (e.ctrlKey) {
-    const map = { n: newScene, o: openFile, i: importDialog, s: e.shiftKey ? saveAs : save, p: openInBambu, z: e.shiftKey ? redo : undo, y: redo, d: duplicate, m: () => boolean('union'),
+    const map = { n: e.shiftKey ? () => api.newWindow() : newScene, o: openFile, i: importDialog, s: e.shiftKey ? saveAs : save, p: openInBambu, z: e.shiftKey ? redo : undo, y: redo, d: duplicate, m: () => boolean('union'),
       a: () => setSelection(state.objects.filter((m) => m.visible)) };
     if (map[k]) { e.preventDefault(); map[k](); }
     return;

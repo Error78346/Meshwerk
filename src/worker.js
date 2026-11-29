@@ -1,13 +1,15 @@
-// Forge3D compute worker: heavy mesh work runs here so the UI never freezes.
+// Forge3D compute worker. The app runs one of these per CPU core and splits
+// heavy jobs across them; every result comes back centred with its BVH built,
+// so the UI thread never does any O(triangles) work.
 import { BufferGeometry, BufferAttribute, Matrix4, BoxGeometry, Box3, Vector3 } from 'three';
 import { Brush, Evaluator, ADDITION, SUBTRACTION, INTERSECTION } from 'three-bvh-csg';
-import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { MeshBVH } from 'three-mesh-bvh';
+import { mergeVertices, mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
 import { zipSync, strToU8 } from 'fflate';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const evaluator = new Evaluator();
 evaluator.attributes = ['position', 'normal'];
@@ -27,51 +29,64 @@ function toGeometry(item) {
 
 function brushFrom(item) {
   const b = new Brush(toGeometry(item));
-  if (item.matrix) {
-    new Matrix4().fromArray(item.matrix).decompose(b.position, b.quaternion, b.scale);
-  }
+  if (item.matrix) new Matrix4().fromArray(item.matrix).decompose(b.position, b.quaternion, b.scale);
   b.updateMatrixWorld(true);
-  b.prepareGeometry();
   return b;
 }
 
+// world-space, non-indexed arrays (intermediate results)
 function pack(geometry) {
-  let g = geometry.index ? geometry.toNonIndexed() : geometry;
+  const g = geometry.index ? geometry.toNonIndexed() : geometry;
   if (!g.attributes.normal) g.computeVertexNormals();
-  const position = new Float32Array(g.attributes.position.array);
-  const normal = new Float32Array(g.attributes.normal.array);
-  return { position, normal };
+  return { position: new Float32Array(g.attributes.position.array), normal: new Float32Array(g.attributes.normal.array) };
+}
+
+// final results: centre around the bbox and build the BVH here, off the UI thread
+function finalize(r) {
+  const pos = r.position;
+  const box = new Box3();
+  const v = new Vector3();
+  for (let i = 0; i < pos.length; i += 3) { v.set(pos[i], pos[i + 1], pos[i + 2]); box.expandByPoint(v); }
+  const c = new Vector3(); box.getCenter(c);
+  for (let i = 0; i < pos.length; i += 3) { pos[i] -= c.x; pos[i + 1] -= c.y; pos[i + 2] -= c.z; }
+  const g = toGeometry(r);
+  const bvh = new MeshBVH(g);
+  const data = MeshBVH.serialize(bvh, { cloneBuffers: false });
+  return { ...r, center: [c.x, c.y, c.z], bvh: data };
 }
 
 function transfer(results) {
-  const t = [];
-  for (const r of results) { t.push(r.position.buffer); if (r.normal) t.push(r.normal.buffer); }
-  return t;
+  const t = new Set();
+  for (const r of results) {
+    if (r.position) t.add(r.position.buffer);
+    if (r.normal) t.add(r.normal.buffer);
+    if (r.bvh) {
+      for (const root of r.bvh.roots) t.add(root);
+      for (const v of Object.values(r.bvh)) if (ArrayBuffer.isView(v)) t.add(v.buffer);
+    }
+  }
+  return [...t];
 }
 
-// ---------- CSG ----------
-function csg({ op, items }) {
-  const OPS = { union: ADDITION, subtract: SUBTRACTION, intersect: INTERSECTION };
-  const verb = { union: 'Merging', subtract: 'Subtracting', intersect: 'Intersecting' }[op];
-  const n = items.length;
-  progress(0.02, `${verb}: preparing ${n} objects`);
+// ---------- CSG: one pairwise (or n-ary) step ----------
+const OPS = { union: ADDITION, subtract: SUBTRACTION, intersect: INTERSECTION };
+function csg({ op, items, final }) {
   let acc = brushFrom(items[0]);
-  for (let i = 1; i < n; i++) {
-    progress((i - 0.5) / (n - 1), `${verb} ${i} of ${n - 1}`);
-    const b = brushFrom(items[i]);
-    const r = evaluator.evaluate(acc, b, OPS[op]);
+  for (let i = 1; i < items.length; i++) {
+    progress((i - 0.5) / (items.length - 1));
+    const r = evaluator.evaluate(acc, brushFrom(items[i]), OPS[op]);
     r.updateMatrixWorld(true);
     acc = r;
-    progress(i / (n - 1), `${verb} ${i} of ${n - 1}`);
   }
   const out = pack(acc.geometry);
   if (!out.position.length) throw new Error('The result is empty (the objects might not overlap).');
-  return [out];
+  progress(0.95);
+  return [final ? finalize(out) : out];
 }
 
-// ---------- Split by a horizontal plane ----------
-function split({ item, z, keep }) {
-  progress(0.05, 'Splitting: building cutter');
+// ---------- Split: one side per job (top and bottom run on two cores) ----------
+function split({ item, z, part }) {
+  progress(0.05);
   const src = brushFrom(item);
   const box = new Box3().setFromBufferAttribute(src.geometry.attributes.position).applyMatrix4(src.matrixWorld);
   const size = new Vector3(); box.getSize(size);
@@ -82,26 +97,17 @@ function split({ item, z, keep }) {
   const cutter = new Brush(cutterGeo);
   cutter.position.set(center.x, center.y, z + big / 2);
   cutter.updateMatrixWorld(true);
-  cutter.prepareGeometry();
-
-  const out = [];
-  if (keep === 'both' || keep === 'top') {
-    progress(0.35, 'Splitting: top part');
-    const top = evaluator.evaluate(src, cutter, INTERSECTION);
-    const p = pack(top.geometry); if (p.position.length) out.push({ ...p, part: 'top' });
-  }
-  if (keep === 'both' || keep === 'bottom') {
-    progress(0.7, 'Splitting: bottom part');
-    const bottom = evaluator.evaluate(src, cutter, SUBTRACTION);
-    const p = pack(bottom.geometry); if (p.position.length) out.push({ ...p, part: 'bottom' });
-  }
-  if (!out.length) throw new Error('The cut plane does not pass through the object.');
-  return out;
+  progress(0.3);
+  const res = evaluator.evaluate(src, cutter, part === 'top' ? INTERSECTION : SUBTRACTION);
+  const p = pack(res.geometry);
+  if (!p.position.length) return [];
+  progress(0.9);
+  return [{ ...finalize(p), part }];
 }
 
 // ---------- Simplify (meshoptimizer, WASM) ----------
 async function simplify({ item, ratio }) {
-  progress(0.05, 'Simplifying: welding vertices');
+  progress(0.05);
   await MeshoptSimplifier.ready;
   let g = toGeometry(item);
   g.deleteAttribute('normal');
@@ -109,20 +115,20 @@ async function simplify({ item, ratio }) {
   const pos = g.attributes.position.array;
   const idx = new Uint32Array(g.index.array);
   const target = Math.max(3, Math.floor((idx.length / 3) * ratio) * 3);
-  progress(0.4, `Simplifying ${(idx.length / 3).toLocaleString()} triangles`);
+  progress(0.4);
   const [newIdx] = MeshoptSimplifier.simplify(idx, pos, 3, target, 0.05, ['LockBorder']);
-  progress(0.85, 'Simplifying: rebuilding normals');
+  progress(0.8);
   const ng = new BufferGeometry();
   ng.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
   ng.setIndex(new BufferAttribute(newIdx, 1));
   const flat = ng.toNonIndexed();
   flat.computeVertexNormals();
-  return [{ position: flat.attributes.position.array, normal: flat.attributes.normal.array, triangles: newIdx.length / 3 }];
+  return [finalize({ position: flat.attributes.position.array, normal: flat.attributes.normal.array })];
 }
 
-// ---------- Repair: weld, drop degenerate triangles, fix normals ----------
+// ---------- Repair: weld, drop degenerate/duplicate triangles, fix normals ----------
 function repair({ item }) {
-  progress(0.1, 'Repairing: welding vertices');
+  progress(0.1);
   let g = toGeometry(item);
   g.deleteAttribute('normal');
   g = mergeVertices(g, 1e-4);
@@ -130,19 +136,17 @@ function repair({ item }) {
   const idx = g.index.array;
   const keep = [];
   let removed = 0;
-  progress(0.5, 'Repairing: removing bad triangles');
+  progress(0.5);
   const seen = new Set();
   for (let i = 0; i < idx.length; i += 3) {
     const a = idx[i], b = idx[i + 1], c = idx[i + 2];
     if (a === b || b === c || a === c) { removed++; continue; }
-    // zero-area check
     const ax = pos[a * 3], ay = pos[a * 3 + 1], az = pos[a * 3 + 2];
     const ux = pos[b * 3] - ax, uy = pos[b * 3 + 1] - ay, uz = pos[b * 3 + 2] - az;
     const vx = pos[c * 3] - ax, vy = pos[c * 3 + 1] - ay, vz = pos[c * 3 + 2] - az;
     const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
     if (cx * cx + cy * cy + cz * cz < 1e-14) { removed++; continue; }
-    // duplicate faces
-    const s = [a, b, c].sort((x, y) => x - y).join(',');
+    const s = a < b ? (b < c ? `${a},${b},${c}` : a < c ? `${a},${c},${b}` : `${c},${a},${b}`) : (a < c ? `${b},${a},${c}` : b < c ? `${b},${c},${a}` : `${c},${b},${a}`);
     if (seen.has(s)) { removed++; continue; }
     seen.add(s);
     keep.push(a, b, c);
@@ -152,74 +156,92 @@ function repair({ item }) {
   ng.setIndex(keep);
   const flat = ng.toNonIndexed();
   flat.computeVertexNormals();
-  return [{ position: flat.attributes.position.array, normal: flat.attributes.normal.array, removed }];
+  return [{ ...finalize({ position: flat.attributes.position.array, normal: flat.attributes.normal.array }), removed }];
 }
 
-// ---------- 3MF writer ----------
+// ---------- index geometry made on the UI thread (shapes, text) ----------
+function prep({ item }) {
+  const g = toGeometry(item);
+  return [finalize(pack(g))];
+}
+
+// ---------- 3MF writer: objects are encoded in parallel, then packed ----------
 const r4 = (v) => { const n = Math.round(v * 10000) / 10000; return n === 0 ? 0 : n; };
+const esc = (s) => String(s).replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
 
-function export3mf({ objects, thumbnail, plateOffset }) {
-  const ox = plateOffset ? plateOffset[0] : 0, oy = plateOffset ? plateOffset[1] : 0;
-  const parts = [];
-  parts.push('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n');
-  parts.push('<metadata name="Application">Forge3D</metadata>\n');
-  parts.push(`<metadata name="Forge3D:PlateOffset">${ox} ${oy}</metadata>\n`);
-  parts.push('<resources>\n<basematerials id="1">\n');
-  for (const o of objects) parts.push(`<base name="${esc(o.name)}" displaycolor="${o.color.toUpperCase()}FF"/>\n`);
-  parts.push('</basematerials>\n');
-
-  const total = objects.reduce((s, o) => s + o.position.length, 0) || 1;
-  let done = 0;
-  objects.forEach((o, oi) => {
-    progress(0.05 + 0.8 * (done / total), `Saving: writing ${o.name}`);
-    const pos = o.position; // world-space, non-indexed
-    const map = new Map();
-    const verts = [];
-    const tris = new Uint32Array(pos.length / 3);
-    for (let i = 0, v = 0; i < pos.length; i += 3, v++) {
-      const x = r4(pos[i] + ox), y = r4(pos[i + 1] + oy), z = r4(pos[i + 2]);
-      const key = x + '_' + y + '_' + z;
-      let id = map.get(key);
-      if (id === undefined) { id = verts.length / 3; map.set(key, id); verts.push(x, y, z); }
-      tris[v] = id;
+// local mesh + matrix -> world-space, non-indexed positions with correct winding
+function worldPositions(o) {
+  let g = toGeometry(o);
+  if (g.index) g = g.toNonIndexed();
+  if (o.matrix) {
+    const M = new Matrix4().fromArray(o.matrix);
+    g.applyMatrix4(M);
+    if (M.determinant() < 0) {
+      const a = g.attributes.position.array;
+      for (let i = 0; i < a.length; i += 9) for (let k = 0; k < 3; k++) { const t = a[i + 3 + k]; a[i + 3 + k] = a[i + 6 + k]; a[i + 6 + k] = t; }
     }
-    done += pos.length;
-    const chunk = [];
-    chunk.push(`<object id="${oi + 2}" name="${esc(o.name)}" type="model" pid="1" pindex="${oi}">\n<mesh>\n<vertices>\n`);
-    for (let i = 0; i < verts.length; i += 3) chunk.push(`<vertex x="${verts[i]}" y="${verts[i + 1]}" z="${verts[i + 2]}"/>\n`);
-    chunk.push('</vertices>\n<triangles>\n');
-    for (let i = 0; i < tris.length; i += 3) {
-      const a = tris[i], b = tris[i + 1], c = tris[i + 2];
-      if (a === b || b === c || a === c) continue;
-      chunk.push(`<triangle v1="${a}" v2="${b}" v3="${c}"/>\n`);
-    }
-    chunk.push('</triangles>\n</mesh>\n</object>\n');
-    parts.push(chunk.join(''));
-  });
-  parts.push('</resources>\n<build>\n');
-  objects.forEach((_o, oi) => parts.push(`<item objectid="${oi + 2}"/>\n`));
-  parts.push('</build>\n</model>\n');
+  }
+  return g.attributes.position.array;
+}
 
-  progress(0.9, 'Saving: compressing');
+function objXml({ o, oi, ox, oy }) {
+  const pos = worldPositions(o);
+  const map = new Map();
+  const verts = [];
+  const tris = new Uint32Array(pos.length / 3);
+  const step = Math.max(1, Math.floor(pos.length / 30));
+  for (let i = 0, v = 0; i < pos.length; i += 3, v++) {
+    if (i % step < 3) progress(0.8 * i / pos.length);
+    const x = r4(pos[i] + ox), y = r4(pos[i + 1] + oy), z = r4(pos[i + 2]);
+    const key = x + '_' + y + '_' + z;
+    let id = map.get(key);
+    if (id === undefined) { id = verts.length / 3; map.set(key, id); verts.push(x, y, z); }
+    tris[v] = id;
+  }
+  const chunk = [];
+  chunk.push(`<object id="${oi + 2}" name="${esc(o.name)}" type="model" pid="1" pindex="${oi}">\n<mesh>\n<vertices>\n`);
+  for (let i = 0; i < verts.length; i += 3) chunk.push(`<vertex x="${verts[i]}" y="${verts[i + 1]}" z="${verts[i + 2]}"/>\n`);
+  chunk.push('</vertices>\n<triangles>\n');
+  for (let i = 0; i < tris.length; i += 3) {
+    const a = tris[i], b = tris[i + 1], c = tris[i + 2];
+    if (a === b || b === c || a === c) continue;
+    chunk.push(`<triangle v1="${a}" v2="${b}" v3="${c}"/>\n`);
+  }
+  chunk.push('</triangles>\n</mesh>\n</object>\n');
+  progress(0.95);
+  return { bytes: strToU8(chunk.join('')) };
+}
+
+function pack3mf({ meta, chunks, thumbnail, ox, oy }) {
+  progress(0.1);
+  const head = ['<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n',
+    '<metadata name="Application">Forge3D</metadata>\n',
+    `<metadata name="Forge3D:PlateOffset">${ox} ${oy}</metadata>\n`,
+    '<resources>\n<basematerials id="1">\n'];
+  for (const m of meta) head.push(`<base name="${esc(m.name)}" displaycolor="${m.color.toUpperCase()}FF"/>\n`);
+  head.push('</basematerials>\n');
+  const tail = ['</resources>\n<build>\n', ...meta.map((_m, oi) => `<item objectid="${oi + 2}"/>\n`), '</build>\n</model>\n'];
+  const parts = [strToU8(head.join('')), ...chunks, strToU8(tail.join(''))];
+  const total = parts.reduce((a, p) => a + p.length, 0);
+  const model = new Uint8Array(total);
+  let off = 0; for (const p of parts) { model.set(p, off); off += p.length; }
+  progress(0.4);
   const files = {
     '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/></Types>'),
     '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
       + (thumbnail ? '<Relationship Target="/Metadata/thumbnail.png" Id="rel1" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>' : '')
       + '</Relationships>'),
-    '3D/3dmodel.model': strToU8(parts.join('')),
+    // level 4: ~same size as 6 for XML, noticeably faster
+    '3D/3dmodel.model': [model, { level: 4 }],
   };
   if (thumbnail) files['Metadata/thumbnail.png'] = [new Uint8Array(thumbnail), { level: 0 }];
-  const zipped = zipSync(files, { level: 6 });
-  return { bytes: zipped };
-}
-
-function esc(s) {
-  return String(s).replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+  return { bytes: zipSync(files) };
 }
 
 // ---------- STL / OBJ writers ----------
 function exportStl({ objects }) {
-  progress(0.2, 'Exporting STL');
+  progress(0.2);
+  for (const o of objects) o.position = worldPositions(o);
   const triCount = objects.reduce((s, o) => s + o.position.length / 9, 0);
   const buf = new ArrayBuffer(84 + triCount * 50);
   const dv = new DataView(buf);
@@ -244,7 +266,8 @@ function exportStl({ objects }) {
 }
 
 function exportObj({ objects }) {
-  progress(0.2, 'Exporting OBJ');
+  progress(0.2);
+  for (const o of objects) o.position = worldPositions(o);
   const out = ['# Forge3D OBJ export (Z up, mm)\n'];
   let base = 1;
   for (const o of objects) {
@@ -259,7 +282,7 @@ function exportObj({ objects }) {
   return { bytes: strToU8(out.join('')) };
 }
 
-// ---------- Parse STL / OBJ / PLY off the main thread ----------
+// ---------- Parse STL / OBJ / PLY ----------
 function clean(g) {
   for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
   if (g.index) g = g.toNonIndexed();
@@ -268,13 +291,12 @@ function clean(g) {
 }
 
 function parse({ ext, data, name }) {
-  progress(0.1, `Reading ${name}`);
+  progress(0.1);
   let geos = [];
-  if (ext === 'stl') {
-    geos = [new STLLoader().parse(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength))];
-  } else if (ext === 'ply') {
-    geos = [new PLYLoader().parse(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength))];
-  } else if (ext === 'obj') {
+  const ab = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+  if (ext === 'stl') geos = [new STLLoader().parse(ab)];
+  else if (ext === 'ply') geos = [new PLYLoader().parse(ab)];
+  else if (ext === 'obj') {
     const text = new TextDecoder().decode(data);
     const zUp = text.startsWith('# Forge3D');
     const root = new OBJLoader().parse(text);
@@ -288,14 +310,15 @@ function parse({ ext, data, name }) {
       }
     });
   }
-  progress(0.6, `Preparing ${name}`);
+  progress(0.5);
   geos = geos.map(clean);
   if (!geos.length) throw new Error(`No mesh data found in ${name}`);
   const merged = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
-  return [{ position: new Float32Array(merged.attributes.position.array), normal: new Float32Array(merged.attributes.normal.array) }];
+  progress(0.7);
+  return [finalize({ position: new Float32Array(merged.attributes.position.array), normal: new Float32Array(merged.attributes.normal.array) })];
 }
 
-const handlers = { csg, split, simplify, repair, export3mf, exportStl, exportObj, parse };
+const handlers = { csg, split, simplify, repair, prep, objXml, pack3mf, exportStl, exportObj, parse };
 
 self.onmessage = async (e) => {
   const { id, type, payload } = e.data;

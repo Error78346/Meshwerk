@@ -16,12 +16,16 @@ Grab `Forge3D-Setup-x.y.z.exe` from the [latest release](https://github.com/Erro
 - Merge, subtract, intersect, split, simplify, repair, mirror, lay on face, arrange
 - Per-object colors (saved into the 3MF)
 - **Open in Bambu Lab** (Ctrl+P): writes `<name>_bambu.3mf` next to your file and opens it in Bambu Studio
+- As many windows as you like (Ctrl+Shift+N, or just launch it again) - they share one process, so new windows open instantly
+- Infinite build floor with your printer's bed outlined; middle-drag orbits at any time, right-drag pans
+- Saves to `C:\Users\<you>\3D Objects` by default
 
 ### Why it's fast
 
 - Renders only when something changes: no GPU use while idle
 - BVH-accelerated picking and booleans; cached bounding boxes, so big meshes drag smoothly
-- Booleans, split, simplify (meshoptimizer/WASM), repair, file parsing and saving run in a background worker, so the UI never freezes
+- Uses every CPU core: a worker pool (one per core) runs booleans as a parallel tree (8 objects = 3 rounds), splits top and bottom at once, and simplifies, repairs, loads and saves one object per core
+- BVHs are built on the workers too, so the UI thread never touches big meshes; the dedicated GPU is forced on for rendering
 
 ## Building
 

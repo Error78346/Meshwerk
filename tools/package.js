@@ -15,7 +15,7 @@ packager({
   platform: 'win32',
   arch: 'x64',
   overwrite: true,
-  asar: true,
+  asar: false, // plain folder (resources/app): no archive layer on every file read
   prune: false,
   icon: path.join(root, 'build', 'icon.ico'),
   appVersion: pkg.version,

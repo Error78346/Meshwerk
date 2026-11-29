@@ -1,7 +1,7 @@
 {
   "name": "forge3d",
   "productName": "Forge3D",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Fast 3D builder with one-click Bambu Lab handoff",
   "main": "main.js",
   "author": "Error78346",
