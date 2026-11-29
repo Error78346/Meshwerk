@@ -40,6 +40,7 @@ export const ICONS = {
   wire: s('<path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M3 7l18 10M21 7L3 17M12 2v20" stroke-opacity=".6"/>'),
   grid: s('<path d="M3 3h18v18H3zM3 9h18M3 15h18M9 3v18M15 3v18"/>'),
   keys: s('<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h0M10 10h0M14 10h0M18 10h0M7 14h10"/>'),
+  more: s('<rect x="3" y="3" width="7" height="7" rx="1.5"/><circle cx="17.5" cy="6.5" r="3.5"/><path d="M6.5 14l3.5 7H3z"/><path d="M17.5 14v7M14 17.5h7"/>'),
   update: s('<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/><path d="M12 8v5l3 2"/>'),
   info: s('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'),
   printer: s('<path d="M6 9V3h12v6"/><rect x="3" y="9" width="18" height="8" rx="1.5"/><path d="M7 17v4h10v-4"/>'),

@@ -94,7 +94,10 @@ async function checkForUpdates(win, { silent, settings, saveSettings }) {
       win.webContents.send('update:before-quit');
     });
     if (!ok) { send(null, null); return; }
-    spawn(dest, ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS'], { detached: true, stdio: 'ignore' }).unref();
+    // update the same kind of install we are: all users (Program Files, asks for admin) or just this user
+    const pf = [process.env.ProgramFiles, process.env.ProgramW6432, process.env['ProgramFiles(x86)']].filter(Boolean).map((p) => p.toLowerCase());
+    const allUsers = pf.some((p) => process.execPath.toLowerCase().startsWith(p));
+    spawn(dest, ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CLOSEAPPLICATIONS', allUsers ? '/ALLUSERS' : '/CURRENTUSER'], { detached: true, stdio: 'ignore' }).unref();
     app.exit(0);
   } catch (err) {
     send(null, null);

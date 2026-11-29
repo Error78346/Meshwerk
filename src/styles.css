@@ -190,3 +190,37 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 /* macOS: leave room for the traffic-light buttons; no overlay buttons on the right */
 body.plat-darwin #titlebar { padding-left: 76px; padding-right: 8px; }
 
+
+/* ---------- Insert › Add window, shape library, image options (src/addpanel.js) ---------- */
+#sheet { position: fixed; inset: 0; z-index: 55; background: #0009; display: grid; place-items: center; }
+.sheet-card { width: min(760px, 92vw); max-height: 86vh; overflow: auto; background: #262626; border: 1px solid #3c3c3c; border-top: 3px solid var(--accent); border-radius: 8px; padding: 16px 20px 20px; box-shadow: 0 24px 70px #000b; animation: toastin .15s ease-out; }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.sheet-head h2 { margin: 0; font-size: 18px; font-weight: 600; }
+.sheet-x { width: 32px; height: 32px; border-radius: 4px; font-size: 22px; line-height: 1; color: #bbb; }
+.sheet-x:hover { background: #3a3a3a; color: #fff; }
+.sheet-sub { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; margin: 18px 0 8px; }
+.add-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.add-big { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 14px; border-radius: 6px; background: #2f2f2f; border: 1px solid #3c3c3c; text-align: left; }
+.add-big:hover { background: #333; border-color: var(--accent); }
+.add-big svg { width: 30px; height: 30px; color: var(--accent-hi); margin-bottom: 4px; }
+.add-big b { font-size: 14px; font-weight: 600; }
+.add-big span { color: var(--muted); font-size: 12px; }
+.recent-grid, .lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 10px; }
+.tile { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 8px 8px; border-radius: 6px; background: #2f2f2f; border: 1px solid #3a3a3a; cursor: pointer; }
+.tile:hover { border-color: var(--accent); background: #333; }
+.tile-img { width: 72px; height: 72px; display: grid; place-items: center; background: #1f1f1f; border-radius: 4px; overflow: hidden; }
+.tile-img img { max-width: 100%; max-height: 100%; }
+.tile-img svg { width: 44px; height: 44px; color: var(--accent-hi); }
+.tile-name { font-size: 12px; text-align: center; width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tile-x { position: absolute; top: 3px; right: 3px; width: 20px; height: 20px; border-radius: 3px; color: #aaa; opacity: 0; font-size: 15px; line-height: 1; }
+.tile:hover .tile-x { opacity: 1; }
+.tile-x:hover { background: #c33; color: #fff; }
+.empty { grid-column: 1 / -1; color: var(--muted); padding: 18px 4px; }
+.img-opts { display: flex; gap: 18px; align-items: flex-start; }
+.img-prev { width: 260px; height: 260px; border-radius: 6px; border: 1px solid #3a3a3a; flex: none; }
+.img-fields { flex: 1; display: flex; flex-direction: column; gap: 10px; }
+.img-fields label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 12px; }
+.img-fields label.chk { flex-direction: row; align-items: center; gap: 8px; color: #ddd; }
+.img-fields input[type=number] { background: #151515; color: #fff; border: 1px solid #4a4a4a; border-radius: 3px; padding: 6px; font: inherit; }
+.img-fields input[type=range], .img-fields input[type=checkbox] { accent-color: var(--accent); }
+.img-fields .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 6px; }

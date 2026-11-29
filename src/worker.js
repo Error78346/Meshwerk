@@ -7,9 +7,11 @@ import { MeshBVH } from 'three-mesh-bvh';
 import { mergeVertices, mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshoptSimplifier } from 'three/addons/libs/meshopt_simplifier.module.js';
 import { zipSync, strToU8 } from 'fflate';
+import { readBambu, writeBambu } from './bambu.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
+import { traceGeometry } from './trace.js';
 
 const evaluator = new Evaluator();
 evaluator.attributes = ['position', 'normal'];
@@ -318,7 +320,20 @@ function parse({ ext, data, name }) {
   return [finalize({ position: new Float32Array(merged.attributes.position.array), normal: new Float32Array(merged.attributes.normal.array) })];
 }
 
-const handlers = { csg, split, simplify, repair, prep, objXml, pack3mf, exportStl, exportObj, parse };
+// ---------- Bambu Studio projects (see bambu.js) ----------
+function bambuRead({ data }) {
+  progress(0.1);
+  return { project: readBambu(data) }; // project is null for any other 3MF
+}
+function bambuWrite({ data, entries }) {
+  progress(0.2);
+  return { bytes: writeBambu(data, entries) };
+}
+
+const handlers = { csg, split, simplify, repair, prep, objXml, pack3mf, exportStl, exportObj, parse, bambuRead, bambuWrite };
+
+// icon / image / SVG -> extruded 3D (src/trace.js)
+handlers.trace = (p) => { progress(0.2); const g = traceGeometry(p); progress(0.8); return [finalize(pack(g))]; };
 
 self.onmessage = async (e) => {
   const { id, type, payload } = e.data;
@@ -326,7 +341,7 @@ self.onmessage = async (e) => {
   try {
     const result = await handlers[type](payload);
     if (Array.isArray(result)) postMessage({ id, result }, transfer(result));
-    else postMessage({ id, result }, [result.bytes.buffer]);
+    else postMessage({ id, result }, result.bytes ? [result.bytes.buffer] : []);
   } catch (err) {
     postMessage({ id, error: String((err && err.message) || err) });
   }

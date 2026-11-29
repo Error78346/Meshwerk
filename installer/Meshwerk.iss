@@ -23,7 +23,8 @@ DefaultDirName={autopf}\{#AppName}
 UsePreviousAppDir=no
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
+; default: install for all users (Program Files); the first page still offers "only for me"
+PrivilegesRequired=admin
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\release
 OutputBaseFilename=Meshwerk-Setup-{#AppVersion}

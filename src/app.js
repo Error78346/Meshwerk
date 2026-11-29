@@ -7,6 +7,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, MeshBVH } from 'three-mesh-bvh';
 import { ICONS } from './icons.js';
 import { SHAPES, makeShape, loadFont, makeText } from './shapes.js';
+import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -27,6 +28,7 @@ const state = {
   docName: 'Untitled',
   dirty: false,
   pristineCopy: false,    // true while the scene equals the .3mf on disk
+  bambu: null,            // set while editing a Bambu Studio project (see "Bambu Studio projects")
   mode: 'translate',
   lockRatio: true,
   plate: { w: 256, d: 256 },
@@ -398,6 +400,8 @@ function bake(mesh, M) {
   g.applyMatrix4(full);
   if (full.determinant() < 0) flipWinding(g);
   const c = prepGeometry(g);
+  // same triangles, only transformed: a Bambu object keeps its parts and painting
+  setLineage(g, mesh.geometry.userData.bbl, new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z).multiply(full));
   mesh.geometry = g;
   mesh.position.copy(c); mesh.quaternion.identity(); mesh.scale.set(1, 1, 1);
   mesh.updateMatrixWorld(true);
@@ -443,7 +447,7 @@ function triCount(m) { const g = m.geometry; return (g.index ? g.index.count : g
 const undoStack = [], redoStack = [];
 function snapshot() {
   return {
-    objects: state.objects.map((m) => ({ m, g: m.geometry, p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.clone(), c: m.userData.color, n: m.name, v: m.visible })),
+    objects: state.objects.map((m) => ({ m, g: m.geometry, p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.clone(), c: m.userData.color, e: m.userData.extruder, n: m.name, v: m.visible })),
     selection: state.selection.slice(),
   };
 }
@@ -459,7 +463,7 @@ function restore(snap) {
   for (const o of snap.objects) {
     const m = o.m;
     m.geometry = o.g; m.position.copy(o.p); m.quaternion.copy(o.q); m.scale.copy(o.s);
-    m.name = o.n; m.visible = o.v; setColor(m, o.c);
+    m.name = o.n; m.visible = o.v; setColor(m, o.c); m.userData.extruder = o.e;
     m.updateMatrixWorld(true);
     scene.add(m); state.objects.push(m);
   }
@@ -542,11 +546,12 @@ function boxFromMatrices() {
 transform.addEventListener('mouseUp', () => {
   if (!drag) return;
   const delta = pivot.matrixWorld.clone().multiply(drag.inv0);
-  finishTransform(drag.starts, delta);
+  finishTransform(drag.starts, delta, state.mode);
   drag = null;
 });
 
-function finishTransform(starts, delta) {
+// mode 'translate' = the user is placing it on purpose (e.g. lifting it onto another part): never snap back down
+function finishTransform(starts, delta, mode = 'other') {
   const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
   for (const s of starts) {
     const m = s.m;
@@ -564,7 +569,7 @@ function finishTransform(starts, delta) {
       m.position.copy(pos); m.quaternion.copy(quat); m.scale.copy(scl);
       m.updateMatrixWorld(true);
     }
-    if (state.keepOnPlate && s.onPlate) dropToPlate([m]);
+    if (mode !== 'translate' && state.keepOnPlate && s.onPlate) dropToPlate([m]);
     else { const b = worldBox([m]); if (b.min.z < 0) { m.position.z -= b.min.z; m.updateMatrixWorld(true); } }
   }
   updateGizmo();
@@ -575,11 +580,11 @@ function matricesClose(a, b) {
   return true;
 }
 // apply a world matrix about the selection (used by buttons & size fields)
-function applyDelta(delta, meshes = state.selection) {
+function applyDelta(delta, meshes = state.selection, mode = 'other') {
   if (!meshes.length) return;
   pushUndo();
   const starts = meshes.map((m) => ({ m, M: m.matrixWorld.clone(), onPlate: Math.abs(worldBox([m]).min.z) < 0.01 }));
-  finishTransform(starts, delta);
+  finishTransform(starts, delta, mode);
 }
 function aroundCenter(M, meshes = state.selection, bottom = false) {
   const b = worldBox(meshes); const c = new THREE.Vector3(); b.getCenter(c);
@@ -696,7 +701,7 @@ function duplicate() {
     const c = new THREE.Mesh(m.geometry, makeMaterial(m.userData.color));
     c.position.copy(m.position); c.quaternion.copy(m.quaternion); c.scale.copy(m.scale);
     c.position.x += size.x + 5;
-    c.userData.id = nextId++; c.userData.color = m.userData.color; c.name = m.name + ' copy';
+    c.userData.id = nextId++; c.userData.color = m.userData.color; c.userData.extruder = m.userData.extruder; c.name = m.name + ' copy';
     c.updateMatrixWorld(true);
     return c;
   });
@@ -786,6 +791,7 @@ async function boolean(op) {
       pushUndo();
       const keep = sel[0];
       const m = createObject(geometryFromArrays(r), { name: keep.name, color: keep.userData.color, keepWorld: true });
+      inherit(m, sel.find((x) => x.geometry.userData.bbl) || keep);
       removeObjects(sel);
       addObjects([m], { place: false });
       toast(`${verb.replace(/ing$/, 'ed')} into “${m.name}” · ${triCount(m).toLocaleString()} triangles`);
@@ -831,6 +837,7 @@ async function doSplit(z, keep) {
       if (!parts.length) throw new Error('The cut plane does not pass through the object.');
       pushUndo();
       const made = parts.map((p) => createObject(geometryFromArrays(p), { name: `${m.name} (${p.part})`, color: m.userData.color, keepWorld: true }));
+      for (const x of made) inherit(x, m);
       removeObjects([m]);
       addObjects(made, { place: false });
       // separate the halves a little so you can see the cut
@@ -861,8 +868,11 @@ async function perObject(targets, type, extra, label, onDone) {
     const before = triCount(m);
     try {
       const [r] = await job(type, { item: { ...item, matrix: null }, ...extra }, itemTransfers([item]), tr(i));
+      // nothing to repair: leave the mesh alone so Bambu painting survives
+      if (type === 'repair' && !r.removed && m.geometry.userData.bbl) { onDone(m, r, before); return; }
       const g = geometryFromArrays(r);
       const off = g.userData.center; delete g.userData.center;
+      setLineage(g, m.geometry.userData.bbl, new THREE.Matrix4().makeTranslation(-off.x, -off.y, -off.z), true);
       m.geometry = g;
       // keep the object where it was (the result comes back re-centred)
       m.position.add(off.multiply(m.scale).applyQuaternion(m.quaternion));
@@ -989,16 +999,16 @@ const extOf = (n) => n.split('.').pop().toLowerCase();
 const stem = (n) => n.replace(/\.[^.]+$/, '');
 
 async function importFiles(files, { replace = false } = {}) {
-  if (!files.length) return;
+  if (!files.length) return 0;
   const label = files.length > 1 ? `Opening ${files.length} files` : `Opening ${files[0].name}`;
-  await busy(label, async () => {
+  return await busy(label, async () => {
     // every file parses (and builds its BVH) on its own core
     const tr = tracker(label, files.length);
     const results = await Promise.all(files.map(async (f, i) => {
       try {
         const ext = extOf(f.name);
         const data = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data);
-        if (ext === '3mf') return await parse3mf(data, f.name, tr(i));
+        if (ext === '3mf') return await parse3mf(data, f.name, tr(i), replace && files.length === 1);
         if (['stl', 'obj', 'ply'].includes(ext)) {
           const copy = data.slice();
           const [r] = await job('parse', { ext, data: copy, name: f.name }, [copy.buffer], tr(i));
@@ -1009,19 +1019,27 @@ async function importFiles(files, { replace = false } = {}) {
       return [];
     }));
     const made = results.flat();
-    if (!made.length) return;
+    if (!made.length) return 0;
     if (replace) { clearScene(); } else pushUndo();
+    const project = made[0].userData.project;
+    if (project) useProject(project);
+    for (const m of made) delete m.userData.project;
     const fromProject = made.some((m) => m.userData.fromProject);
     addObjects(made, { place: !fromProject && made.length === 1 });
     if (!fromProject && made.length > 1) { dropToPlate(made); }
     frameAll();
     const tris = made.reduce((a, m) => a + triCount(m), 0);
-    toast(`Loaded ${made.length} object${made.length > 1 ? 's' : ''} · ${tris.toLocaleString()} triangles`);
+    toast(`Loaded ${made.length} object${made.length > 1 ? 's' : ''} · ${tris.toLocaleString()} triangles`
+      + (project ? ' · Bambu project, print settings kept' : ''));
+    return made.length;
   });
 }
 
-async function parse3mf(data, name, onProgress = () => {}) {
+async function parse3mf(data, name, onProgress = () => {}, asProject = false) {
   onProgress(0.1);
+  const copy = data.slice();
+  const { project } = await job('bambuRead', { data: copy }, [copy.buffer]);
+  if (project && project.items.length) return await bambuObjects(project, data, name, asProject, onProgress);
   const group = new ThreeMFLoader().parse(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
   group.updateMatrixWorld(true);
   onProgress(0.4);
@@ -1057,7 +1075,11 @@ async function parse3mf(data, name, onProgress = () => {}) {
   }
   const out = await Promise.all(pending);
   onProgress(1);
-  if (!out.length) throw new Error('no meshes found (Bambu project files with external parts may need exporting as plain 3MF)');
+  if (!out.length) throw new Error('no meshes found');
+  return placeImported(out);
+}
+
+function placeImported(out) {
   // Coordinates are usually plate-corner based (0..W). Bring them to our centered plate.
   const b = worldBox(out); const c = new THREE.Vector3(); b.getCenter(c);
   const dx = (b.min.x >= -0.5 && b.min.y >= -0.5) ? -state.plate.w / 2 : -c.x;
@@ -1073,6 +1095,7 @@ async function parse3mf(data, name, onProgress = () => {}) {
 }
 
 function clearScene() {
+  if (state.bambu) { state.plate = state.bambu.userPlate; state.bambu = null; buildPlate(); }
   for (const m of state.objects) scene.remove(m);
   state.objects = []; state.selection = [];
   undoStack.length = 0; redoStack.length = 0;
@@ -1100,9 +1123,11 @@ async function openFile() {
   await openLoaded(files[0]);
 }
 async function openLoaded(f) {
-  await importFiles([f], { replace: true });
+  // a file that failed to load must not become the save target of the scene still on screen
+  if (!(await importFiles([f], { replace: true }))) return;
   state.docName = stem(f.name);
-  state.docPath = extOf(f.name) === '3mf' ? f.path : null;
+  state.docPath = extOf(f.name) === '3mf' ? f.path || null : null;
+  if (state.bambu && state.docPath) await noteDisk(state.docPath);
   markClean();
   state.pristineCopy = !!state.docPath;
   undoStack.length = 0; redoStack.length = 0; updateTitle();
@@ -1136,9 +1161,22 @@ async function build3mf(withThumb = true) {
 async function save() {
   if (!state.docPath) return await saveAs();
   if (!state.objects.length) { toast('Nothing to save', true); return false; }
+  if (state.bambu) {
+    const sameFile = state.docPath === state.bambu.path;
+    // nothing edited: leave the file exactly as it is on disk
+    if (sameFile && !state.dirty) { toast(`Saved ${state.docName}.3mf`); return true; }
+    if (sameFile && await changedOnDisk()) {
+      const r = await ask('File changed outside Meshwerk', `“${state.docName}.3mf” was saved by another program (Bambu Studio?) after you opened it. Overwriting replaces those changes, including print settings.`, ['Cancel', 'Overwrite', 'Discard my edits and reload']);
+      if (r === 2) await reloadProject();
+      if (r !== 1) return false;
+    }
+  }
   return await busy('Saving', async () => {
-    const bytes = await build3mf();
-    await api.writeFile(state.docPath, bytes);
+    try {
+      const bytes = state.bambu ? await buildBambu() : await build3mf();
+      await api.writeFile(state.docPath, bytes);
+      if (state.bambu) await noteDisk(state.docPath);
+    } catch (e) { console.error(e); toast(`Could not save: ${e.message}`, true); return false; }
     markClean(); state.pristineCopy = true;
     toast(`Saved ${state.docName}.3mf`);
     return true;
@@ -1158,7 +1196,7 @@ async function exportAs(ext) {
   if (!p) return;
   await busy(`Exporting ${ext.toUpperCase()}`, async () => {
     let bytes;
-    if (ext === '3mf') bytes = await build3mf();
+    if (ext === '3mf') bytes = state.bambu ? await buildBambu() : await build3mf();
     else {
       const objects = exportPayload();
       const r = await job(ext === 'stl' ? 'exportStl' : 'exportObj', { objects }, itemTransfers(objects));
@@ -1170,8 +1208,21 @@ async function exportAs(ext) {
 }
 
 // ----- the Bambu Studio button -----
+async function launchInBambu(path) {
+  const shortName = path.split(/[\\/]/).pop();
+  const r = await api.openInBambu(path);
+  if (r.ok) toast(`Opened ${shortName} in Bambu Studio`);
+  else toast(r.error || 'Could not start Bambu Studio', true);
+}
+
 async function openInBambu() {
   if (!state.objects.length) { toast('Add something to the scene first', true); return; }
+  // a Bambu project already carries its print settings: open the file itself, not a copy
+  if (state.bambu) {
+    if ((!state.docPath || state.dirty) && !(await save())) return;
+    await launchInBambu(state.docPath);
+    return;
+  }
   if (!state.docPath) {
     toast('Save your scene first, the Bambu copy goes next to it');
     if (!(await saveAs())) return;
@@ -1188,10 +1239,126 @@ async function openInBambu() {
       await api.writeFile(target, bytes);
     }
     setBusy('Launching Bambu Studio', 1);
-    const r = await api.openInBambu(target);
-    if (r.ok) toast(`Opened ${shortName} in Bambu Studio`);
-    else toast(r.error || 'Could not start Bambu Studio', true);
+    await launchInBambu(target);
   });
+}
+
+// ====================================================================
+// Bambu Studio projects
+// Saving starts from the file as it was opened and rewrites only geometry and
+// placement, so print / filament / printer settings come through untouched.
+// ====================================================================
+// geometry.userData.bbl = { item, A, changed }: which object of the project this
+// mesh is, the matrix from that object's own frame to the mesh's local space,
+// and whether the triangles are still the original ones. It lives on the
+// geometry so that undo and duplicate carry it along.
+function setLineage(geometry, from, step, changed = false) {
+  geometry.userData = from ? { bbl: { item: from.item, A: step.clone().multiply(from.A), changed: from.changed || changed } } : {};
+}
+// a new mesh made out of an existing one (merge, split) keeps its object settings
+function inherit(mesh, source) {
+  mesh.userData.extruder = source.userData.extruder;
+  source.updateMatrixWorld(true); mesh.updateMatrixWorld(true);
+  const toLocal = mesh.matrixWorld.clone().invert().multiply(source.matrixWorld);
+  setLineage(mesh.geometry, source.geometry.userData.bbl, toLocal, true);
+}
+
+async function bambuObjects(project, data, name, asProject, onProgress) {
+  const plate = project.plate || state.plate;
+  const doc = {
+    bytes: data.slice(), plate, userPlate: state.plate, filaments: project.filaments,
+    ox: plate.w / 2, oy: plate.d / 2, items: new Map(), path: null, stamp: null,
+  };
+  const toScene = new THREE.Matrix4().makeTranslation(-doc.ox, -doc.oy, 0);
+  const out = await Promise.all(project.items.map(async (it) => {
+    const M = toScene.clone().multiply(new THREE.Matrix4().fromArray(it.transform));
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(it.position, 3));
+    g.applyMatrix4(M);
+    if (M.determinant() < 0) flipWinding(g);
+    const item = { position: new Float32Array(g.attributes.position.array) };
+    const [r] = await job('prep', { item }, itemTransfers([{ ...item, normal: null, index: null }]));
+    const mesh = createObject(geometryFromArrays(r), { name: it.name || stem(name), color: project.filaments[it.extruder - 1], keepWorld: true });
+    if (asProject) {
+      const c = mesh.position;
+      mesh.geometry.userData.bbl = { item: it.key, A: new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z).multiply(M), changed: false };
+      mesh.userData.extruder = it.extruder;
+      mesh.userData.project = doc;
+      mesh.userData.fromProject = true;
+      doc.items.set(it.key, { name: mesh.name, extruder: it.extruder });
+    }
+    return mesh;
+  }));
+  onProgress(1);
+  // added to another scene: only the shapes come along, placed like any other 3MF
+  return asProject ? out : placeImported(out);
+}
+
+function useProject(doc) {
+  state.bambu = doc;
+  doc.userPlate = state.plate;
+  state.plate = doc.plate;
+  buildPlate();
+}
+
+async function noteDisk(path) { state.bambu.path = path; state.bambu.stamp = await api.fileStamp(path); }
+async function changedOnDisk() {
+  const doc = state.bambu;
+  if (!doc || !doc.path) return false;
+  const stamp = await api.fileStamp(doc.path);
+  return !!stamp && stamp !== doc.stamp;
+}
+async function reloadProject() {
+  const view = { p: persp.position.clone(), t: controls.target.clone() };
+  await openLoaded(await api.readFile(state.bambu.path));
+  persp.position.copy(view.p); controls.target.copy(view.t); controls.update();
+}
+// coming back from Bambu Studio: pick up what was saved there, unless there are unsaved edits here
+let reloading = false;
+window.addEventListener('focus', async () => {
+  if (reloading || state.busy || state.dirty || state.tool || !state.bambu) return;
+  reloading = true;
+  try {
+    if (state.bambu.path === state.docPath && await changedOnDisk()) { await reloadProject(); toast('Reloaded the changes saved in Bambu Studio'); }
+  } catch (e) { console.warn('reload failed', e); } finally { reloading = false; }
+});
+
+async function buildBambu() {
+  const doc = state.bambu;
+  const O = new THREE.Matrix4().makeTranslation(doc.ox, doc.oy, 0);
+  // hidden objects are still part of the project
+  const entries = state.objects.map((m) => {
+    m.updateMatrixWorld(true);
+    const lin = m.geometry.userData.bbl;
+    const info = lin && doc.items.get(lin.item);
+    const box = worldBox([m]); const c = new THREE.Vector3(); box.getCenter(c);
+    let mesh = null;
+    if (!info || lin.changed) {
+      mesh = new Float32Array(worldArrays(m).position);
+      for (let i = 0; i < mesh.length; i += 3) { mesh[i] += doc.ox; mesh[i + 1] += doc.oy; }
+    }
+    const extruder = m.userData.extruder || 1;
+    return {
+      item: info ? lin.item : null,
+      frame: info ? O.clone().multiply(m.matrixWorld).multiply(lin.A).toArray() : null,
+      mesh,
+      name: info && m.name === info.name ? null : m.name,
+      extruder: info && extruder === info.extruder ? null : extruder,
+      center: [c.x + doc.ox, c.y + doc.oy],
+    };
+  });
+  setBusy('Saving Bambu project', null);
+  const data = doc.bytes.slice();
+  const r = await job('bambuWrite', { data, entries }, [data.buffer, ...entries.filter((e) => e.mesh).map((e) => e.mesh.buffer)]);
+  return r.bytes;
+}
+
+// in a Bambu project a colour is a filament slot
+function paintFilament(i) {
+  if (!needSel()) return;
+  pushUndo();
+  for (const m of state.selection) { setColor(m, state.bambu.filaments[i]); m.userData.extruder = i + 1; }
+  refreshAll();
 }
 
 async function makeThumbnail() {
@@ -1276,10 +1443,12 @@ function setWire(on) {
 // ====================================================================
 const TABS = {
   insert: () => [
+    btn(ICONS.add, 'Add', () => openAdd()),
+    sep(),
     ...Object.keys(SHAPES).map((k) => btn(ICONS[k], SHAPES[k].label, () => insertShape(k))),
+    btn(ICONS.more, 'More', () => openLibrary()),
     sep(),
     btn(ICONS.text, 'Text', openText, state.tool === 'text'),
-    btn(ICONS.add, 'Add file', importDialog),
   ],
   object: () => [
     btn(ICONS.duplicate, 'Duplicate', duplicate, false, !state.selection.length),
@@ -1318,6 +1487,14 @@ const TABS = {
   paint: () => {
     const cur = state.selection[0] && state.selection[0].userData.color;
     const sw = document.createElement('div'); sw.className = 'swatches';
+    if (state.bambu) {
+      const slot = state.selection[0] && (state.selection[0].userData.extruder || 1);
+      state.bambu.filaments.forEach((c, i) => {
+        const b = document.createElement('button'); b.className = 'swatch' + (slot === i + 1 ? ' on' : ''); b.style.background = c; b.title = `Filament ${i + 1}`;
+        b.onclick = () => paintFilament(i); sw.appendChild(b);
+      });
+      return [sw, sep(), field('', `<div class="note" style="max-width:220px">These are the project's filaments. Add or change colors in Bambu Studio.</div>`)];
+    }
     for (const c of PALETTE) {
       const b = document.createElement('button'); b.className = 'swatch' + (cur === c ? ' on' : ''); b.style.background = c; b.title = c;
       b.onclick = () => paint(c); sw.appendChild(b);
@@ -1353,7 +1530,7 @@ const TABS = {
     btn(ICONS.keys, 'Shortcuts', showShortcuts),
     btn(ICONS.printer, 'Bambu path', locateBambu),
     btn(ICONS.update, 'Check for updates', () => api.checkUpdates()),
-    btn(ICONS.info, 'About', async () => ask('Meshwerk ' + (await api.version()), 'A fast 3D builder.\n\nRendering only happens when something changes, picking and booleans use BVH acceleration, and heavy jobs run on every CPU core.\n\n“Open in Bambu Studio” writes <name>_bambu.3mf next to your file and opens it in Bambu Studio.', ['OK'])),
+    btn(ICONS.info, 'About', async () => ask('Meshwerk ' + (await api.version()), 'A fast 3D builder.\n\nRendering only happens when something changes, picking and booleans use BVH acceleration, and heavy jobs run on every CPU core.\n\n“Open in Bambu Studio” opens a Bambu project file itself (saving your edits into it, print settings kept). For other files it writes <name>_bambu.3mf next to yours and opens that.', ['OK'])),
   ],
 };
 let currentTab = 'insert';
@@ -1400,6 +1577,24 @@ function refreshSizeFields() {
   const s = new THREE.Vector3(); b.getSize(s);
   if (drag) selBox.box.copy(b);
   sizeInputs.forEach((inp, i) => { if (document.activeElement !== inp) inp.value = s.getComponent(i).toFixed(2); });
+  const lift = $('#liftZ');
+  if (lift && document.activeElement !== lift) lift.value = Math.max(0, b.min.z).toFixed(2);
+}
+// Lift: height of the selection's bottom above the plate (type a value, or PgUp / PgDn)
+function liftBy(dz) {
+  if (!state.selection.length || !dz) return;
+  applyDelta(new THREE.Matrix4().makeTranslation(0, 0, dz), state.selection, 'translate');
+}
+{
+  const lift = $('#liftZ');
+  const commit = () => {
+    if (!state.selection.length) return;
+    const v = parseFloat(lift.value);
+    if (!(v >= 0)) { refreshSizeFields(); return; }
+    liftBy(v - worldBox(state.selection).min.z);
+  };
+  lift.addEventListener('change', commit);
+  lift.addEventListener('keydown', (e) => { if (e.key === 'Enter') { commit(); lift.blur(); } e.stopPropagation(); });
 }
 sizeInputs.forEach((inp, i) => {
   const commit = () => {
@@ -1563,13 +1758,15 @@ window.addEventListener('keydown', (e) => {
     case 'f': frameSel(); break;
     case 'home': homeView(); break;
     case 'end': dropSel(); break;
+    case 'pageup': e.preventDefault(); liftBy(e.shiftKey ? 10 : 1); break;
+    case 'pagedown': e.preventDefault(); liftBy(-(e.shiftKey ? 10 : 1)); break;
     case 'alt': e.preventDefault(); menu.classList.toggle('hidden'); break;
     case 'arrowleft': case 'arrowright': case 'arrowup': case 'arrowdown': {
       if (!state.selection.length) return;
       e.preventDefault();
       const d = e.shiftKey ? 10 : 1;
       const v = { arrowleft: [-d, 0], arrowright: [d, 0], arrowup: [0, d], arrowdown: [0, -d] }[k];
-      applyDelta(new THREE.Matrix4().makeTranslation(v[0], v[1], 0));
+      applyDelta(new THREE.Matrix4().makeTranslation(v[0], v[1], 0), state.selection, 'translate');
       break;
     }
   }
@@ -1582,9 +1779,10 @@ window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth =
 window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', async (e) => {
   e.preventDefault(); dragDepth = 0; $('#drop').classList.add('hidden');
-  const files = await Promise.all([...e.dataTransfer.files].map(async (f) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+  const files = await Promise.all([...e.dataTransfer.files].map(async (f) => ({ name: f.name, path: api.pathForFile(f), data: new Uint8Array(await f.arrayBuffer()) })));
   if (!state.objects.length && files.length === 1 && extOf(files[0].name) === '3mf') {
-    await importFiles(files, { replace: true }); state.docName = stem(files[0].name); markClean(); updateTitle();
+    await openLoaded(files[0]);
+    if (!state.bambu) { state.docPath = null; state.pristineCopy = false; }
   } else importFiles(files);
 });
 
@@ -1632,4 +1830,12 @@ if (api.platform === 'darwin') {
 })();
 
 // debug hook for automated checks
-window.__forge = { state, insertShape, boolean, doSplit, doSimplify, doRepair, mirror, duplicate, setSelection, arrange, build3mf, openSplit, openText, makeText, loadFont, api, setBusy, busy, job, THREE };
+window.__forge = { state, openLoaded, save, buildBambu, paintFilament, undo, insertShape, boolean, doSplit, doSimplify, doRepair, mirror, duplicate, setSelection, arrange, build3mf, openSplit, openText, makeText, loadFont, api, setBusy, busy, job, THREE };
+
+// Insert › Add window, icon/SVG tracing and the shape library (src/addpanel.js)
+initAddPanel({
+  api, job, busy, setBusy, toast, importFiles,
+  addResult: (r, name) => { pushUndo(); addObjects([createObject(geometryFromArrays(r), { name })]); },
+  addGeometry: (g, name) => { pushUndo(); addObjects([createObject(g, { name })]); },
+});
+Object.assign(window.__forge, { openAdd, openLibrary, openImageOptions, liftBy });

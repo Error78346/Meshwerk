@@ -172,7 +172,9 @@ ipcMain.handle('dialog:open', async (e, opts = {}) => {
   const r = await dialog.showOpenDialog(winOf(e), {
     title: opts.title || 'Open',
     properties: opts.multi ? ['openFile', 'multiSelections'] : ['openFile'],
-    filters: [{ name: '3D models', extensions: MODEL_EXT }, { name: 'All files', extensions: ['*'] }],
+    filters: opts.kind === 'image'
+      ? [{ name: 'Icons and images', extensions: ['svg', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'ico'] }, { name: 'All files', extensions: ['*'] }]
+      : [{ name: '3D models', extensions: MODEL_EXT }, { name: 'All files', extensions: ['*'] }],
     defaultPath: settings.lastDir || objectsDir(),
   });
   if (r.canceled || !r.filePaths.length) return [];
@@ -190,6 +192,11 @@ ipcMain.handle('dialog:save', async (e, { defaultName, ext }) => {
   });
   if (r.canceled || !r.filePath) return null;
   return r.filePath;
+});
+
+// lets the renderer notice that something else (Bambu Studio) saved over the open file
+ipcMain.handle('file:stamp', (_e, p) => {
+  try { const s = fs.statSync(p); return `${s.mtimeMs}:${s.size}`; } catch { return null; }
 });
 
 ipcMain.handle('file:write', (_e, p, data) => {
