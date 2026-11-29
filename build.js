@@ -23,5 +23,5 @@ Promise.all([
   for (const f of ['index.html', 'styles.css', 'icon.svg']) {
     fs.copyFileSync(path.join(__dirname, 'src', f), path.join(dist, f));
   }
-  console.log('Forge3D built.');
+  console.log('Meshwerk built.');
 }).catch((e) => { console.error(e); process.exit(1); });

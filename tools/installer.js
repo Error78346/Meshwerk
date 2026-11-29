@@ -1,4 +1,4 @@
-// Builds release/Forge3D-Setup-<version>.exe with Inno Setup's ISCC.
+// Builds release/Meshwerk-Setup-<version>.exe with Inno Setup's ISCC.
 const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -16,6 +16,6 @@ const candidates = [
 const iscc = candidates.find((p) => fs.existsSync(p));
 if (!iscc) { console.error('ISCC.exe not found. Set the ISCC environment variable to its path.'); process.exit(1); }
 
-const iss = path.join(__dirname, '..', 'installer', 'Forge3D.iss');
+const iss = path.join(__dirname, '..', 'installer', 'Meshwerk.iss');
 execFileSync(iscc, ['/Q', `/DAppVersion=${pkg.version}`, iss], { stdio: 'inherit' });
-console.log(`Installer: release/Forge3D-Setup-${pkg.version}.exe`);
+console.log(`Installer: release/Meshwerk-Setup-${pkg.version}.exe`);

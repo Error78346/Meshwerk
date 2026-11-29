@@ -1,4 +1,4 @@
-// Forge3D - Electron main process (one process, many windows)
+// Meshwerk - Electron main process (one process, many windows)
 const { app, BrowserWindow, ipcMain, dialog, shell, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -6,7 +6,7 @@ const { spawn, execFileSync } = require('child_process');
 // updater is required lazily (after the first window is up) to keep startup lean
 const checkForUpdates = (...a) => require('./updater').checkForUpdates(...a);
 
-app.setAppUserModelId('com.forge3d.app');
+app.setAppUserModelId('com.meshwerk.app');
 
 // Performance: let the GPU do the work, skip things we don't need.
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
@@ -18,6 +18,11 @@ app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 let settings = {};
 function loadSettings() {
+  // first run after the rename: bring settings over from the old Forge3D profile
+  const old = path.join(app.getPath('appData'), 'Forge3D', 'settings.json');
+  if (!fs.existsSync(settingsFile()) && fs.existsSync(old)) {
+    try { fs.mkdirSync(path.dirname(settingsFile()), { recursive: true }); fs.copyFileSync(old, settingsFile()); } catch {}
+  }
   try { settings = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { settings = {}; }
 }
 function saveSettings() {
@@ -72,7 +77,7 @@ function createWindow(openPath = null) {
     minHeight: 600,
     show: false,
     backgroundColor: '#1e1e1e',
-    title: 'Forge3D',
+    title: 'Meshwerk',
     icon: iconPath(),
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#1b1b1b', symbolColor: '#e8e8e8', height: 40 },
@@ -110,7 +115,7 @@ function createWindow(openPath = null) {
       type: 'question',
       buttons: ['Save', "Don't save", 'Cancel'],
       defaultId: 0, cancelId: 2,
-      title: 'Forge3D',
+      title: 'Meshwerk',
       message: 'Do you want to save changes to your scene?',
     });
     if (r.response === 0) win.webContents.send('app:save-and-close');
@@ -121,7 +126,7 @@ function createWindow(openPath = null) {
 }
 
 if (!app.requestSingleInstanceLock()) {
-  // another Forge3D is running: it opens a new window for us (see second-instance)
+  // another Meshwerk is running: it opens a new window for us (see second-instance)
   app.quit();
 } else {
   // every launch (shortcut, "Open with", double-click) gets its own window

@@ -1,11 +1,11 @@
-// Forge3D update checker: looks at the latest GitHub release and installs it with the Inno Setup installer.
+// Meshwerk update checker: looks at the latest GitHub release and installs it with the Inno Setup installer.
 const { app, dialog, net, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
 
 const pkg = require('./package.json');
-const REPO = pkg.forge3d && pkg.forge3d.repo;
+const REPO = pkg.meshwerk && pkg.meshwerk.repo;
 
 function cmp(a, b) {
   const pa = String(a).replace(/^v/i, '').split(/[.-]/).map((x) => parseInt(x, 10) || 0);
@@ -19,7 +19,7 @@ function cmp(a, b) {
 
 async function latestRelease() {
   const res = await net.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, {
-    headers: { 'User-Agent': 'Forge3D-Updater', Accept: 'application/vnd.github+json' },
+    headers: { 'User-Agent': 'Meshwerk-Updater', Accept: 'application/vnd.github+json' },
   });
   if (res.status === 404) return null;
   if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
@@ -27,7 +27,7 @@ async function latestRelease() {
 }
 
 async function download(url, dest, onProgress) {
-  const res = await net.fetch(url, { headers: { 'User-Agent': 'Forge3D-Updater', Accept: 'application/octet-stream' } });
+  const res = await net.fetch(url, { headers: { 'User-Agent': 'Meshwerk-Updater', Accept: 'application/octet-stream' } });
   if (!res.ok) throw new Error(`Download failed (${res.status})`);
   const total = Number(res.headers.get('content-length')) || 0;
   const out = fs.createWriteStream(dest);
@@ -55,7 +55,7 @@ async function checkForUpdates(win, { silent, settings, saveSettings }) {
     const rel = await latestRelease();
     const current = app.getVersion();
     if (!rel || cmp(rel.tag_name, current) <= 0) {
-      if (!silent) dialog.showMessageBox(win, { type: 'info', title: 'Forge3D', message: `You're up to date.`, detail: `Forge3D ${current} is the latest version.` });
+      if (!silent) dialog.showMessageBox(win, { type: 'info', title: 'Meshwerk', message: `You're up to date.`, detail: `Meshwerk ${current} is the latest version.` });
       return;
     }
     const version = rel.tag_name.replace(/^v/i, '');
@@ -65,7 +65,7 @@ async function checkForUpdates(win, { silent, settings, saveSettings }) {
     const r = await dialog.showMessageBox(win, {
       type: 'info',
       title: 'Update available',
-      message: `Forge3D ${version} is available`,
+      message: `Meshwerk ${version} is available`,
       detail: `You have ${current}.${notes ? '\n\n' + notes : ''}`,
       buttons: asset ? ['Install and restart', 'Later', 'Skip this version'] : ['Open release page', 'Later', 'Skip this version'],
       defaultId: 0, cancelId: 1,
@@ -75,8 +75,8 @@ async function checkForUpdates(win, { silent, settings, saveSettings }) {
     if (!asset) { shell.openExternal(rel.html_url); return; }
 
     const dest = path.join(app.getPath('temp'), asset.name);
-    send(`Downloading Forge3D ${version}`, 0);
-    await download(asset.browser_download_url, dest, (p) => send(`Downloading Forge3D ${version}`, p));
+    send(`Downloading Meshwerk ${version}`, 0);
+    await download(asset.browser_download_url, dest, (p) => send(`Downloading Meshwerk ${version}`, p));
     send('Starting installer', 1);
     // Ask the renderer whether there is unsaved work first
     const ok = await new Promise((resolve) => {
@@ -90,7 +90,7 @@ async function checkForUpdates(win, { silent, settings, saveSettings }) {
     app.exit(0);
   } catch (err) {
     send(null, null);
-    if (!silent) dialog.showMessageBox(win, { type: 'warning', title: 'Forge3D', message: 'Could not check for updates.', detail: String(err.message || err) });
+    if (!silent) dialog.showMessageBox(win, { type: 'warning', title: 'Meshwerk', message: 'Could not check for updates.', detail: String(err.message || err) });
   }
 }
 

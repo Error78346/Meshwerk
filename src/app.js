@@ -1,4 +1,4 @@
-// Forge3D renderer
+// Meshwerk renderer
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
@@ -477,7 +477,7 @@ function markDirty() {
 function markClean() { state.dirty = false; api.setDirty(false); updateTitle(); }
 function updateTitle() {
   $('#docname').textContent = state.docName + (state.dirty ? ' •' : '');
-  api.setTitle(`${state.docName}${state.dirty ? ' •' : ''} - Forge3D`);
+  api.setTitle(`${state.docName}${state.dirty ? ' •' : ''} - Meshwerk`);
   $('#undoBtn').disabled = !undoStack.length; $('#redoBtn').disabled = !redoStack.length;
 }
 
@@ -958,7 +958,7 @@ function openSimplify() {
 async function openText() {
   setTool('text');
   panel.innerHTML = `<h3>3D Text</h3>
-    <label>Text</label><input id="txT" type="text" value="Forge3D" spellcheck="false">
+    <label>Text</label><input id="txT" type="text" value="Meshwerk" spellcheck="false">
     <label>Height (mm)</label><input id="txS" type="number" value="12" min="1" step="1">
     <label>Thickness (mm)</label><input id="txD" type="number" value="4" min="0.4" step="0.5">
     <div class="row"><button class="btn" id="txC">Cancel</button><button class="btn primary" id="txGo">Add text</button></div>`;
@@ -1353,7 +1353,7 @@ const TABS = {
     btn(ICONS.keys, 'Shortcuts', showShortcuts),
     btn(ICONS.printer, 'Bambu path', locateBambu),
     btn(ICONS.update, 'Check for updates', () => api.checkUpdates()),
-    btn(ICONS.info, 'About', async () => ask('Forge3D ' + (await api.version()), 'A fast 3D builder.\n\nRendering only happens when something changes, picking and booleans use BVH acceleration, and heavy jobs run on a background thread.\n\n“Open in Bambu Lab” writes <name>_bambu.3mf next to your file and opens it in Bambu Studio.', ['OK'])),
+    btn(ICONS.info, 'About', async () => ask('Meshwerk ' + (await api.version()), 'A fast 3D builder.\n\nRendering only happens when something changes, picking and booleans use BVH acceleration, and heavy jobs run on a background thread.\n\n“Open in Bambu Lab” writes <name>_bambu.3mf next to your file and opens it in Bambu Studio.', ['OK'])),
   ],
 };
 let currentTab = 'insert';

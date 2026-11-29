@@ -19,7 +19,7 @@ const [ma, mi, pa] = pkg.version.split('.').map(Number);
 const next = kind === 'major' ? `${ma + 1}.0.0` : kind === 'minor' ? `${ma}.${mi + 1}.0` : `${ma}.${mi}.${pa + 1}`;
 fs.writeFileSync(pkgPath, raw.replace(`"version": "${pkg.version}"`, `"version": "${next}"`));
 console.log(`Version ${pkg.version} -> ${next}`);
-const notes = notesArg || `Forge3D ${next}`;
+const notes = notesArg || `Meshwerk ${next}`;
 
 const run = (cmd) => execSync(cmd, { cwd: root, stdio: 'inherit' });
 try {
@@ -39,6 +39,6 @@ execFileSync('git', ['commit', '-q', '-m', `Release v${next}\n\n${notes}\n\nCo-A
 run('git push -q');
 
 // 4. GitHub release with the installer attached
-const setup = path.join(root, 'release', `Forge3D-Setup-${next}.exe`);
-execFileSync('gh', ['release', 'create', `v${next}`, setup, '--repo', pkg.forge3d.repo, '--title', `Forge3D ${next}`, '--notes', notes], { cwd: root, stdio: 'inherit' });
+const setup = path.join(root, 'release', `Meshwerk-Setup-${next}.exe`);
+execFileSync('gh', ['release', 'create', `v${next}`, setup, '--repo', pkg.meshwerk.repo, '--title', `Meshwerk ${next}`, '--notes', notes], { cwd: root, stdio: 'inherit' });
 console.log(`Released v${next}. Installed copies will offer the update on their next start.`);

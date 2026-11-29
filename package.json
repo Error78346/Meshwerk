@@ -1,14 +1,14 @@
 {
-  "name": "forge3d",
-  "productName": "Forge3D",
-  "version": "1.0.1",
+  "name": "meshwerk",
+  "productName": "Meshwerk",
+  "version": "1.1.0",
   "description": "Fast 3D builder with one-click Bambu Lab handoff",
   "main": "main.js",
   "author": "Error78346",
   "license": "MIT",
-  "repository": "https://github.com/Error78346/Forge3D",
-  "forge3d": {
-    "repo": "Error78346/Forge3D"
+  "repository": "https://github.com/Error78346/Meshwerk",
+  "meshwerk": {
+    "repo": "Error78346/Meshwerk"
   },
   "scripts": {
     "build": "node build.js",

@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const outDir = process.argv[process.argv.length - 1];
 fs.mkdirSync(outDir, { recursive: true });
-// own profile, so it never collides with a Forge3D the user has open
+// own profile, so it never collides with a Meshwerk the user has open
 app.setPath('userData', path.join(outDir, 'userdata'));
 require('../main.js');
 let started = false;

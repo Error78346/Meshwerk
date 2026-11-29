@@ -1,4 +1,4 @@
-// Packages Forge3D into out/Forge3D-win32-x64/Forge3D.exe
+// Packages Meshwerk into out/Meshwerk-win32-x64/Meshwerk.exe
 // The renderer is already bundled by esbuild, so the app needs no node_modules at runtime.
 const { packager } = require('@electron/packager');
 const path = require('path');
@@ -10,8 +10,8 @@ const keep = [/^\/main\.js$/, /^\/preload\.js$/, /^\/updater\.js$/, /^\/package\
 packager({
   dir: root,
   out: path.join(root, 'out'),
-  name: 'Forge3D',
-  executableName: 'Forge3D',
+  name: 'Meshwerk',
+  executableName: 'Meshwerk',
   platform: 'win32',
   arch: 'x64',
   overwrite: true,
@@ -23,10 +23,10 @@ packager({
   appCopyright: `© ${new Date().getFullYear()} ${pkg.author}`,
   win32metadata: {
     CompanyName: pkg.author,
-    FileDescription: 'Forge3D',
-    ProductName: 'Forge3D',
-    InternalName: 'Forge3D',
-    OriginalFilename: 'Forge3D.exe',
+    FileDescription: 'Meshwerk',
+    ProductName: 'Meshwerk',
+    InternalName: 'Meshwerk',
+    OriginalFilename: 'Meshwerk.exe',
   },
   ignore: (p) => p !== '' && !keep.some((re) => re.test(p.replace(/\\/g, '/'))),
 }).then((dirs) => console.log('Packaged:', dirs.join(', ')))

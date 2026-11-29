@@ -1,4 +1,4 @@
-// Forge3D compute worker. The app runs one of these per CPU core and splits
+// Meshwerk compute worker. The app runs one of these per CPU core and splits
 // heavy jobs across them; every result comes back centred with its BVH built,
 // so the UI thread never does any O(triangles) work.
 import { BufferGeometry, BufferAttribute, Matrix4, BoxGeometry, Box3, Vector3 } from 'three';
@@ -215,8 +215,8 @@ function objXml({ o, oi, ox, oy }) {
 function pack3mf({ meta, chunks, thumbnail, ox, oy }) {
   progress(0.1);
   const head = ['<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n',
-    '<metadata name="Application">Forge3D</metadata>\n',
-    `<metadata name="Forge3D:PlateOffset">${ox} ${oy}</metadata>\n`,
+    '<metadata name="Application">Meshwerk</metadata>\n',
+    `<metadata name="Meshwerk:PlateOffset">${ox} ${oy}</metadata>\n`,
     '<resources>\n<basematerials id="1">\n'];
   for (const m of meta) head.push(`<base name="${esc(m.name)}" displaycolor="${m.color.toUpperCase()}FF"/>\n`);
   head.push('</basematerials>\n');
@@ -245,7 +245,7 @@ function exportStl({ objects }) {
   const triCount = objects.reduce((s, o) => s + o.position.length / 9, 0);
   const buf = new ArrayBuffer(84 + triCount * 50);
   const dv = new DataView(buf);
-  const header = 'Forge3D binary STL';
+  const header = 'Meshwerk binary STL';
   for (let i = 0; i < header.length; i++) dv.setUint8(i, header.charCodeAt(i));
   dv.setUint32(80, triCount, true);
   let off = 84;
@@ -268,7 +268,7 @@ function exportStl({ objects }) {
 function exportObj({ objects }) {
   progress(0.2);
   for (const o of objects) o.position = worldPositions(o);
-  const out = ['# Forge3D OBJ export (Z up, mm)\n'];
+  const out = ['# Meshwerk OBJ export (Z up, mm)\n'];
   let base = 1;
   for (const o of objects) {
     out.push(`o ${o.name.replace(/\s+/g, '_')}\n`);
@@ -298,7 +298,7 @@ function parse({ ext, data, name }) {
   else if (ext === 'ply') geos = [new PLYLoader().parse(ab)];
   else if (ext === 'obj') {
     const text = new TextDecoder().decode(data);
-    const zUp = text.startsWith('# Forge3D');
+    const zUp = text.startsWith('# Meshwerk') || text.startsWith('# Forge3D'); // files from the old name too
     const root = new OBJLoader().parse(text);
     root.updateMatrixWorld(true);
     root.traverse((o) => {

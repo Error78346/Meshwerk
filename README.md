@@ -1,4 +1,4 @@
-# Forge3D
+# Meshwerk
 
 A fast 3D builder for Windows with a one-click **Open in Bambu Lab** button.
 
@@ -6,7 +6,7 @@ A fast 3D builder for Windows with a one-click **Open in Bambu Lab** button.
 
 ## Download
 
-Grab `Forge3D-Setup-x.y.z.exe` from the [latest release](https://github.com/Error78346/Forge3D/releases/latest) and run it. Forge3D checks for new releases on startup (and from **Help › Check for updates**) and can install them for you.
+Grab `Meshwerk-Setup-x.y.z.exe` from the [latest release](https://github.com/Error78346/Meshwerk/releases/latest) and run it. Meshwerk checks for new releases on startup (and from **Help › Check for updates**) and can install them for you.
 
 ## Features
 
@@ -34,7 +34,7 @@ Requires Node.js and [Inno Setup](https://jrsoftware.org/isinfo.php) (6 or 7).
 ```powershell
 npm install
 npm start            # run from source
-npm run installer    # out/Forge3D-win32-x64/Forge3D.exe + release/Forge3D-Setup-<version>.exe
+npm run installer    # out/Meshwerk-win32-x64/Meshwerk.exe + release/Meshwerk-Setup-<version>.exe
 ```
 
 ### Publishing an update
