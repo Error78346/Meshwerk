@@ -5,9 +5,9 @@ The user has Claude do all the coding on this project, **and Claude publishes ev
 ## After any change to the app (code, UI, assets)
 1. `npm run build` and run the smoke test: `node_modules\electron\dist\electron.exe tools/smoke.js <scratch dir>` (with a timeout); check `live.txt` and the screenshots.
    Apps launched from Claude's sandboxed shell are invisible to the user - never leave one running (it holds the single-instance lock and makes the user's launches open in an invisible process).
-2. Bump `version` in `package.json` (patch for fixes, minor for features).
-3. Commit (with the Co-Authored-By line) and `git push`.
-4. `npm run release -- "<short user-facing notes>"` – builds the EXE + Inno installer and publishes the GitHub release with `gh`.
+2. `npm run release -- "<short user-facing notes>"` – does everything: bumps the patch version automatically
+   (`--minor` for features, `--major` for big changes), builds the EXE + Inno installer, commits, pushes and
+   publishes the GitHub release with `gh`. Don't bump `package.json` by hand.
    Installed copies pick the update up on their next start.
 5. Changes that don't touch the app (README, this file, tools only): commit and push, no release.
 

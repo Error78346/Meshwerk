@@ -39,7 +39,6 @@ npm run installer    # out/Forge3D-win32-x64/Forge3D.exe + release/Forge3D-Setup
 
 ### Publishing an update
 
-1. Bump `version` in `package.json`
-2. `npm run release -- "What changed"` (needs the `gh` CLI)
+`npm run release -- "What changed"` (needs the `gh` CLI) bumps the version (patch by default, `--minor` / `--major` for bigger steps), builds the installer, commits, pushes and publishes the release.
 
 Installed copies will offer the update the next time they start.

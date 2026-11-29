@@ -16,7 +16,7 @@
     "icon": "electron tools/make-icon.js",
     "package": "node build.js && node tools/package.js",
     "installer": "npm run package && node tools/installer.js",
-    "release": "npm run installer && node tools/release.js"
+    "release": "node tools/release.js"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.1",
