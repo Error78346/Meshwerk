@@ -8,6 +8,8 @@ import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, MeshBVH } fro
 import { ICONS } from './icons.js';
 import { SHAPES, makeShape, loadFont, makeText } from './shapes.js';
 import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
+import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
+import { unzipSync } from 'fflate';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -702,6 +704,7 @@ function duplicate() {
     c.position.copy(m.position); c.quaternion.copy(m.quaternion); c.scale.copy(m.scale);
     c.position.x += size.x + 5;
     c.userData.id = nextId++; c.userData.color = m.userData.color; c.userData.extruder = m.userData.extruder; c.name = m.name + ' copy';
+    for (const k of inlaysOf(m)) c.add(k.clone()); // bottom inlays come along
     c.updateMatrixWorld(true);
     return c;
   });
@@ -771,6 +774,7 @@ function arrange() {
 
 async function boolean(op) {
   const sel = state.selection.filter((m) => m.visible);
+  if (sel.some((m) => inlaysOf(m).length)) { toast('Remove the bottom inlays first (Edit › Bottom inlay), then merge, and add them again', true); return; }
   if (sel.length < 2) { toast(op === 'subtract' ? 'Select the object to keep first, then the cutters (Ctrl+click)' : 'Select two or more objects (Ctrl+click)', true); return; }
   const verb = { union: 'Merging', subtract: 'Subtracting', intersect: 'Intersecting' }[op];
   await busy(`${verb} ${sel.length} objects`, async () => {
@@ -921,6 +925,7 @@ function setTool(t) {
 function openSplit() {
   if (!needSel(1, 'Select one object to split')) return;
   const m = state.selection[0];
+  if (inlaysOf(m).length) { toast('Remove the bottom inlays first (Edit › Bottom inlay), then split', true); return; }
   setSelection([m]);
   setTool('split');
   const b = worldBox([m]);
@@ -1045,9 +1050,16 @@ async function parse3mf(data, name, onProgress = () => {}, asProject = false) {
   onProgress(0.4);
   await nextFrame();
   const pending = [];
+  // our own multi-part objects (body + bottom inlays): which filament each part uses
+  let partsCfg = new Map();
+  try {
+    const z = unzipSync(data, { filter: (f) => f.name === 'Metadata/model_settings.config' });
+    if (z['Metadata/model_settings.config']) partsCfg = readPartsConfig(new TextDecoder().decode(z['Metadata/model_settings.config']));
+  } catch {}
   const roots = group.children.length ? group.children : [group];
   for (const root of roots) {
     const geos = []; let color = null;
+    const partColors = [];
     root.updateMatrixWorld(true);
     root.traverse((o) => {
       if (!o.isMesh) return;
@@ -1059,12 +1071,28 @@ async function parse3mf(data, name, onProgress = () => {}, asProject = false) {
       g.clearGroups();
       g.computeVertexNormals();
       geos.push(g);
+      const pmat = Array.isArray(o.material) ? o.material[0] : o.material;
+      partColors.push(pmat && pmat.color ? '#' + pmat.color.getHexString() : null);
       if (!color) {
         const mat = Array.isArray(o.material) ? o.material[0] : o.material;
         if (mat && mat.color) color = '#' + mat.color.getHexString();
       }
     });
     if (!geos.length) continue;
+    const partList = partsCfg.get(root.name);
+    if (partList && partList.length === geos.length) {
+      // body first, then its inlays as separate parts with their own filament
+      const [bodyGeo, ...inlayGeos] = geos;
+      const item = { position: new Float32Array(bodyGeo.attributes.position.array), normal: new Float32Array(bodyGeo.attributes.normal.array) };
+      const objName = root.name || stem(name);
+      pending.push(job('prep', { item }, itemTransfers([item])).then(([r]) => {
+        const host = createObject(geometryFromArrays(r), { name: objName, color: partColors[0], keepWorld: true });
+        host.userData.extruder = partList[0].extruder;
+        inlayGeos.forEach((ig, i) => attachInlayWorld(host, ig, { name: partList[i + 1].name, extruder: partList[i + 1].extruder, color: partColors[i + 1] || '#1a1a1a' }));
+        return host;
+      }));
+      continue;
+    }
     const g = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
     if (color === '#ffffff') color = null;
     // centre + BVH for each object on its own core
@@ -1138,8 +1166,15 @@ async function importDialog() {
 }
 
 // local mesh + matrix; the workers do the world transform themselves
+// bodies and their bottom inlays (partOf = index of the body in this list)
 function exportPayload() {
-  return state.objects.filter((m) => m.visible).map((m) => ({ name: m.name, color: m.userData.color, ...localItem(m) }));
+  const out = [];
+  for (const m of state.objects.filter((o) => o.visible)) {
+    const body = out.length;
+    out.push({ name: m.name, color: m.userData.color, extruder: m.userData.extruder || 1, ...localItem(m) });
+    for (const p of inlaysOf(m)) out.push({ name: p.name, color: p.userData.inlay.color, extruder: p.userData.inlay.extruder, partOf: body, ...localItem(p) });
+  }
+  return out;
 }
 
 async function build3mf(withThumb = true) {
@@ -1152,9 +1187,21 @@ async function build3mf(withThumb = true) {
     job('objXml', { o, oi, ox, oy }, itemTransfers([o]), tr(oi)).then((r) => r.bytes)));
   const thumbnail = await thumbP;
   const meta = objects.map((o) => ({ name: o.name, color: o.color }));
+  // objects with inlays become one object made of parts, each part with its own filament
+  let nextId = objects.length + 2;
+  const assemblies = [];
+  const items = [];
+  objects.forEach((o, k) => {
+    if (o.partOf !== undefined) return;
+    const parts = objects.map((p, j) => ({ p, j })).filter(({ p }) => p.partOf === k);
+    if (!parts.length) { items.push(k + 2); return; }
+    const id = nextId++;
+    assemblies.push({ id, name: o.name, extruder: o.extruder, parts: [{ id: k + 2, name: o.name, extruder: o.extruder }, ...parts.map(({ p, j }) => ({ id: j + 2, name: p.name, extruder: p.extruder }))] });
+    items.push(id);
+  });
   const transfers = chunks.map((c) => c.buffer);
   if (thumbnail) transfers.push(thumbnail.buffer);
-  const r = await job('pack3mf', { meta, chunks, thumbnail, ox, oy }, transfers, tr(objects.length));
+  const r = await job('pack3mf', { meta, chunks, thumbnail, ox, oy, assemblies, items }, transfers, tr(objects.length));
   return r.bytes;
 }
 
@@ -1333,12 +1380,16 @@ async function buildBambu() {
     const info = lin && doc.items.get(lin.item);
     const box = worldBox([m]); const c = new THREE.Vector3(); box.getCenter(c);
     let mesh = null;
-    if (!info || lin.changed) {
-      mesh = new Float32Array(worldArrays(m).position);
-      for (let i = 0; i < mesh.length; i += 3) { mesh[i] += doc.ox; mesh[i + 1] += doc.oy; }
+    // bottom inlays (src/inlay.js) go out as extra parts; the body mesh must then always be sent
+    const inl = inlaysOf(m);
+    const toPlate = (arr) => { const a = new Float32Array(arr); for (let i = 0; i < a.length; i += 3) { a[i] += doc.ox; a[i + 1] += doc.oy; } return a; };
+    if (!info || lin.changed || inl.length) {
+      mesh = toPlate(worldArrays(m).position);
     }
+    const parts = inl.length ? inl.map((p) => ({ mesh: toPlate(worldArrays(p).position), extruder: p.userData.inlay.extruder, name: p.name })) : undefined;
     const extruder = m.userData.extruder || 1;
     return {
+      parts,
       item: info ? lin.item : null,
       frame: info ? O.clone().multiply(m.matrixWorld).multiply(lin.A).toArray() : null,
       mesh,
@@ -1349,7 +1400,8 @@ async function buildBambu() {
   });
   setBusy('Saving Bambu project', null);
   const data = doc.bytes.slice();
-  const r = await job('bambuWrite', { data, entries }, [data.buffer, ...entries.filter((e) => e.mesh).map((e) => e.mesh.buffer)]);
+  const r = await job('bambuWrite', { data, entries }, [data.buffer, ...entries.filter((e) => e.mesh).map((e) => e.mesh.buffer),
+    ...entries.flatMap((e) => (e.parts || []).map((p) => p.mesh.buffer))]);
   return r.bytes;
 }
 
@@ -1449,6 +1501,7 @@ const TABS = {
     btn(ICONS.more, 'More', () => openLibrary()),
     sep(),
     btn(ICONS.text, 'Text', openText, state.tool === 'text'),
+    btn(ICONS.inlay, 'Bottom inlay', openInlay, state.tool === 'inlay', state.selection.length !== 1),
   ],
   object: () => [
     btn(ICONS.duplicate, 'Duplicate', duplicate, false, !state.selection.length),
@@ -1469,6 +1522,7 @@ const TABS = {
     btn(ICONS.arrange, 'Arrange', arrange),
   ],
   edit: () => [
+    btn(ICONS.inlay, 'Bottom inlay', openInlay, state.tool === 'inlay', state.selection.length !== 1),
     btn(ICONS.split, 'Split', openSplit, state.tool === 'split', state.selection.length !== 1),
     btn(ICONS.simplify, 'Simplify', openSimplify, state.tool === 'simplify', !state.selection.length),
     btn(ICONS.repair, 'Repair', doRepair, false, !state.selection.length),
@@ -1839,3 +1893,11 @@ initAddPanel({
   addGeometry: (g, name) => { pushUndo(); addObjects([createObject(g, { name })]); },
 });
 Object.assign(window.__forge, { openAdd, openLibrary, openImageOptions, liftBy });
+
+// Edit › Bottom inlay: text / logos cut into the bottom in another filament (src/inlay.js)
+initInlay({
+  api, job, busy, setBusy, toast, state, scene, panel, setTool, requestRender, worldBox, localItem, itemTransfers,
+  geometryFromArrays, createObject, inherit, pushUndo, removeObjects, addObjects, setSelection, makeMaterial, flipWinding,
+  viewBottom: (m) => frameBox(worldBox([m]), new THREE.Vector3(0.25, -0.35, -1).normalize()),
+});
+Object.assign(window.__forge, { openInlay, inlaysOf, inlayPreviewReady });

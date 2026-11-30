@@ -242,6 +242,18 @@ function applyObjectSettings(block, { name, extruder }) {
   return head + rest;
 }
 
+function addParts(block, { faces, parts }) {
+  if (!parts.length) return block;
+  const xml = parts.map((p, i) => `    <part id="${p.meshId}" subtype="normal_part">
+      <metadata key="name" value="${esc(p.name || `Inlay ${i + 1}`)}"/>
+      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>
+      <metadata key="extruder" value="${p.extruder || 1}"/>
+      <mesh_stat face_count="${p.faces}" edges_fixed="0" degenerate_facets="0" facets_removed="0" facets_reversed="0" backwards_edges="0"/>
+    </part>\n`).join('');
+  const total = parts.reduce((n, p) => n + p.faces, faces);
+  return block.replace(/(<metadata face_count=")\d+(")/, `$1${total}$2`).replace(/[ \t]*<\/object>$/, () => `${xml}  </object>`);
+}
+
 // which plate (index) a point in file coordinates sits on, following Bambu's plate grid
 function plateAt(x, y, count, size) {
   if (!size) return count === 1 ? 0 : -1;
@@ -281,6 +293,8 @@ function remapIndexed(text, plan, kind) {
  *   name      new name, or null to leave it
  *   extruder  new filament number, or null to leave it
  *   center    [x, y] of the object in file coordinates (decides which plate it is on)
+ *   parts     optional [{ mesh, extruder, name }]: further printable parts of the same object
+ *             (inlays in another filament). Meshes like `mesh`, which is then required: it is the body.
  */
 export function writeBambu(bytes, entries) {
   const pkg = openPackage(bytes);
@@ -349,21 +363,26 @@ export function writeBambu(bytes, entries) {
     else frame = new Matrix4().makeTranslation(...meshCenter(e.mesh));
     const src = p.srcId ? rootObjects.get(p.srcId) : null;
 
+    if (e.parts?.length && !e.mesh) throw new Error('An object with extra parts needs its body mesh');
     if (e.mesh) {
       geometryChanged = true;
-      const meshId = String(++maxId);
-      const { faces, xml } = meshXml(e.mesh, frame);
-      rebuilt.set(p.id, { meshId, faces });
-      let component;
-      if (production) {
-        let path;
-        do { path = `3D/Objects/meshwerk_${++subN}.model`; } while (files[path]);
-        newFiles.set(path, strToU8(subModel(meshId, uuid('81cb-4c03-9d28-80fed5dfa1dc'), xml)));
-        component = `<component p:path="/${path}" objectid="${meshId}" p:UUID="${uuid('b206-40ff-9872-83e8017abed1')}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>`;
-      } else {
+      // writes one mesh and returns the component that refers to it
+      const addMesh = (world) => {
+        const meshId = String(++maxId);
+        const { faces, xml } = meshXml(world, frame);
+        if (production) {
+          let path;
+          do { path = `3D/Objects/meshwerk_${++subN}.model`; } while (files[path]);
+          newFiles.set(path, strToU8(subModel(meshId, uuid('81cb-4c03-9d28-80fed5dfa1dc'), xml)));
+          return { meshId, faces, component: `<component p:path="/${path}" objectid="${meshId}" p:UUID="${uuid('b206-40ff-9872-83e8017abed1')}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>` };
+        }
         newObjects.push(`  <object id="${meshId}" type="model">\n${xml}  </object>\n`);
-        component = `<component objectid="${meshId}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>`;
-      }
+        return { meshId, faces, component: `<component objectid="${meshId}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>` };
+      };
+      const body = addMesh(e.mesh);
+      const parts = (e.parts || []).map((part) => ({ ...addMesh(part.mesh), extruder: part.extruder, name: part.name }));
+      rebuilt.set(p.id, { meshId: body.meshId, faces: body.faces, parts });
+      const component = [body, ...parts].map((x) => x.component).join('\n    ');
       // modifiers / negative parts / supports ride along unchanged
       const extra = src && !src.hasMesh ? src.components.filter((c) => !isNormalComponent(pkg, p.srcId, c.id)).map((c) => c.tag) : [];
       let open = src ? setAttr(src.open, 'id', p.id) : `<object id="${p.id}"${production ? ` p:UUID="${uuid('71cb-4c03-9d28-80fed5dfa1dc')}"` : ''} type="model">`;
@@ -509,10 +528,11 @@ function writeModelSettings(pkg, planned, rebuilt, removed, size) {
       block = p.clone ? source.replace(/^<object id="[^"]*"/, `<object id="${p.id}"`) : source;
       if (mesh) block = rebuildParts(block, mesh.meshId, mesh.faces, p.e.name || getMeta(source.split('<part')[0], 'name') || 'Object');
       block = applyObjectSettings(block, settings);
+      if (mesh) block = addParts(block, mesh);
     } else {
       const name = p.e.name || 'Object';
       block = `<object id="${p.id}">\n    <metadata key="name" value="${esc(name)}"/>\n    <metadata key="extruder" value="${p.e.extruder || 1}"/>\n  </object>`;
-      if (mesh) block = rebuildParts(block, mesh.meshId, mesh.faces, name);
+      if (mesh) block = addParts(rebuildParts(block, mesh.meshId, mesh.faces, name), mesh);
     }
     if (source && !p.clone) { if (block !== source) cfg = cfg.replace(source, () => block); }
     else addedBlocks.push('  ' + block + '\n');

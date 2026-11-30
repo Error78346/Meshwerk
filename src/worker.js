@@ -80,10 +80,18 @@ function csg({ op, items, final }) {
     r.updateMatrixWorld(true);
     acc = r;
   }
-  const out = pack(acc.geometry);
+  // three-bvh-csg returns the result in the first brush's own frame: bring it back to world space
+  const out = pack(worldGeometry(acc));
   if (!out.position.length) throw new Error('The result is empty (the objects might not overlap).');
   progress(0.95);
   return [final ? finalize(out) : out];
+}
+
+function worldGeometry(brush) {
+  brush.updateMatrixWorld(true);
+  const g = brush.geometry.clone();
+  g.applyMatrix4(brush.matrixWorld);
+  return g;
 }
 
 // ---------- Split: one side per job (top and bottom run on two cores) ----------
@@ -101,7 +109,7 @@ function split({ item, z, part }) {
   cutter.updateMatrixWorld(true);
   progress(0.3);
   const res = evaluator.evaluate(src, cutter, part === 'top' ? INTERSECTION : SUBTRACTION);
-  const p = pack(res.geometry);
+  const p = pack(worldGeometry(res));
   if (!p.position.length) return [];
   progress(0.9);
   return [{ ...finalize(p), part }];
@@ -214,7 +222,7 @@ function objXml({ o, oi, ox, oy }) {
   return { bytes: strToU8(chunk.join('')) };
 }
 
-function pack3mf({ meta, chunks, thumbnail, ox, oy }) {
+function pack3mf({ meta, chunks, thumbnail, ox, oy, assemblies = [], items = null }) {
   progress(0.1);
   const head = ['<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n',
     '<metadata name="Application">Meshwerk</metadata>\n',
@@ -222,7 +230,10 @@ function pack3mf({ meta, chunks, thumbnail, ox, oy }) {
     '<resources>\n<basematerials id="1">\n'];
   for (const m of meta) head.push(`<base name="${esc(m.name)}" displaycolor="${m.color.toUpperCase()}FF"/>\n`);
   head.push('</basematerials>\n');
-  const tail = ['</resources>\n<build>\n', ...meta.map((_m, oi) => `<item objectid="${oi + 2}"/>\n`), '</build>\n</model>\n'];
+  // multi-part objects (body + bottom inlays): a components object per assembly
+  const asm = assemblies.map((a) => `<object id="${a.id}" name="${esc(a.name)}" type="model">\n<components>\n${a.parts.map((p) => `<component objectid="${p.id}"/>\n`).join('')}</components>\n</object>\n`);
+  const buildIds = items || meta.map((_m, oi) => oi + 2);
+  const tail = [...asm, '</resources>\n<build>\n', ...buildIds.map((id) => `<item objectid="${id}"/>\n`), '</build>\n</model>\n'];
   const parts = [strToU8(head.join('')), ...chunks, strToU8(tail.join(''))];
   const total = parts.reduce((a, p) => a + p.length, 0);
   const model = new Uint8Array(total);
@@ -237,6 +248,17 @@ function pack3mf({ meta, chunks, thumbnail, ox, oy }) {
     '3D/3dmodel.model': [model, { level: 4 }],
   };
   if (thumbnail) files['Metadata/thumbnail.png'] = [new Uint8Array(thumbnail), { level: 0 }];
+  // which filament each part prints with (Bambu Studio reads this; no Application tag on purpose)
+  if (assemblies.length) {
+    const cfg = ['<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'];
+    for (const a of assemblies) {
+      cfg.push(`  <object id="${a.id}">\n    <metadata key="name" value="${esc(a.name)}"/>\n    <metadata key="extruder" value="${a.extruder || 1}"/>\n`);
+      for (const p of a.parts) cfg.push(`    <part id="${p.id}" subtype="normal_part">\n      <metadata key="name" value="${esc(p.name)}"/>\n      <metadata key="extruder" value="${p.extruder || 1}"/>\n    </part>\n`);
+      cfg.push('  </object>\n');
+    }
+    cfg.push('</config>\n');
+    files['Metadata/model_settings.config'] = strToU8(cfg.join(''));
+  }
   return { bytes: zipSync(files) };
 }
 

@@ -96,7 +96,7 @@ export function openLibrary() {
 }
 
 // ---------------- icons / images / SVG -> 3D ----------------
-async function rasterize(file, maxSide) {
+export async function rasterize(file, maxSide) {
   const bytes = file.data instanceof Uint8Array ? file.data : new Uint8Array(file.data);
   const isSvg = ext(file.name) === 'svg';
   let img, w, h;
@@ -131,7 +131,7 @@ async function rasterize(file, maxSide) {
   return { data, w, h, transparent, isSvg };
 }
 
-function coverage(r, invert) {
+export function coverage(r, invert) {
   const v = new Uint8Array(r.w * r.h);
   for (let i = 0, j = 0; j < v.length; i += 4, j++) {
     const a = r.data[i + 3];
