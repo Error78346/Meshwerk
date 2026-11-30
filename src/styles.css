@@ -232,3 +232,8 @@ body.plat-darwin #titlebar { padding-left: 76px; padding-right: 8px; }
 .inlay-row .muted { color: var(--muted); font-size: 11px; }
 .inlay-row .btn { height: 26px; padding: 0 8px; }
 #toolpanel .row input[type=number] { flex: 1; min-width: 0; }
+.shape-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 5px; margin-top: 4px; }
+.shape-btn { height: 40px; border-radius: 4px; background: #2a2a2a; border: 1px solid #444; display: grid; place-items: center; color: #ddd; }
+.shape-btn svg { width: 22px; height: 22px; }
+.shape-btn:hover { border-color: var(--accent); }
+.shape-btn.on { background: var(--accent); border-color: var(--accent-lo); color: #fff; }

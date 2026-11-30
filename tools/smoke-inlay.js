@@ -50,6 +50,35 @@ app.on('browser-window-created', (_e, win) => {
         F.setSelection([r]);
         return JSON.stringify(res);
       })()`));
+      // curved text + auto-shrink on a small round part, then a star detail
+      log('curve+fit: ' + await js(`(async () => {
+        const F = window.__forge; F.insertShape('cylinder'); const m = F.state.objects.at(-1); F.setSelection([m]);
+        F.openInlay();
+        for (let i = 0; i < 50 && !document.querySelector('#inT'); i++) await new Promise((r) => setTimeout(r, 50));
+        const t = document.querySelector('#inT'); t.value = 'MESHWERK ROCKS'; t.dispatchEvent(new Event('input'));
+        const b = document.querySelector('#inB'); b.value = '120'; b.dispatchEvent(new Event('input'));
+        await new Promise((r) => setTimeout(r, 400));
+        for (let i = 0; i < 100 && !F.inlayPreviewReady(); i++) await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, 400));
+        const note = document.querySelector('#inFitNote').textContent;
+        const before = F.state.objects.at(-1); document.querySelector('#inGo').click();
+        for (let i = 0; i < 100 && F.state.objects.at(-1) === before; i++) await new Promise((r) => setTimeout(r, 100));
+        const h = F.state.objects.at(-1); const inl = F.inlaysOf(h)[0];
+        const hb = new F.THREE.Box3().setFromObject(h); const ib = new F.THREE.Box3().setFromObject(inl);
+        const inside = ib.min.x >= hb.min.x && ib.max.x <= hb.max.x && ib.min.y >= hb.min.y && ib.max.y <= hb.max.y;
+        // add a star next to it
+        F.setSelection([h]); F.openInlay();
+        for (let i = 0; i < 50 && !document.querySelector('[data-m=shape]'); i++) await new Promise((r) => setTimeout(r, 50));
+        document.querySelector('[data-m=shape]').click(); document.querySelector('[data-s=star]').click();
+        for (let i = 0; i < 100 && !F.inlayPreviewReady(); i++) await new Promise((r) => setTimeout(r, 100));
+        await new Promise((r) => setTimeout(r, 300));
+        const before2 = F.state.objects.at(-1); document.querySelector('#inGo').click();
+        for (let i = 0; i < 100 && F.state.objects.at(-1) === before2; i++) await new Promise((r) => setTimeout(r, 100));
+        const h2 = F.state.objects.at(-1);
+        return JSON.stringify({ note, inside, depth: (ib.max.z - ib.min.z).toFixed(2), inlays: F.inlaysOf(h2).map((x) => x.name) });
+      })()`));
+      await js(`(() => { const F = window.__forge; const h = F.state.objects.at(-1); F.setSelection([]); })()`);
+      await js(`(() => { const F = window.__forge; const h = F.state.objects.at(-1); document.querySelector('#viewctl [data-view=fit]'); })()`);
       // merge must keep the result where the objects were (CSG frame bug)
       log('merge position: ' + await js(`(async () => {
         const F = window.__forge; F.insertShape('cube'); F.insertShape('cube');
