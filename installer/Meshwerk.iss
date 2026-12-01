@@ -39,6 +39,11 @@ ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=force
 RestartApplications=no
 ChangesAssociations=yes
+#ifdef SIGN
+; signed with the local Meshwerk certificate (tools/installer.js passes /DSIGN and the sign command)
+SignTool=meshwerk
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

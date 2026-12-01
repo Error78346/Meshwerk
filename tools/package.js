@@ -30,5 +30,8 @@ packager({
     OriginalFilename: 'Meshwerk.exe',
   },
   ignore: (p) => p !== '' && !keep.some((re) => re.test(p.replace(/\\/g, '/'))),
-}).then((dirs) => console.log('Packaged:', dirs.join(', ')))
-  .catch((e) => { console.error(e); process.exit(1); });
+}).then((dirs) => {
+  console.log('Packaged:', dirs.join(', '));
+  // sign the app with the local Meshwerk certificate (skipped where it isn't installed)
+  require('./sign.js').signFile(path.join(dirs[0], 'Meshwerk.exe'));
+}).catch((e) => { console.error(e); process.exit(1); });

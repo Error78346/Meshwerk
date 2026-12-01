@@ -4,3 +4,4 @@ out/
 release/
 *.log
 CLAUDE.md
+meshwerk-codesign.cer
