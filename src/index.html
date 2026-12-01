@@ -11,13 +11,9 @@
   <button id="menuBtn" class="tb-btn" title="Menu (Alt)"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
   <img id="logo" src="icon.svg" alt="">
   <nav id="tabs">
-    <button data-tab="insert" class="active">Insert</button>
-    <button data-tab="object">Object</button>
-    <button data-tab="edit">Edit</button>
-    <button data-tab="paint">Paint</button>
-    <button data-tab="view">View</button>
-    <button data-tab="print">Print</button>
-    <button data-tab="help">Help</button>
+    <button data-mode="edit" class="active">Edit</button>
+    <button data-mode="slice">Slice</button>
+    <button data-mode="print">Print</button>
   </nav>
   <div id="docname">Untitled</div>
   <div class="tb-spacer"></div>
@@ -29,6 +25,14 @@
   </button>
 </header>
 
+<nav id="subtabs">
+  <button data-tab="insert" class="active">Insert</button>
+  <button data-tab="object">Object</button>
+  <button data-tab="edit">Modify</button>
+  <button data-tab="paint">Paint</button>
+  <button data-tab="view">View</button>
+  <button data-tab="help">Help</button>
+</nav>
 <section id="ribbon"></section>
 
 <main id="main">

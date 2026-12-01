@@ -40,6 +40,11 @@ contextBridge.exposeInMainWorld('forge', {
   handoffInfo: () => ipcRenderer.invoke('print:handoff-info'),
   handoff: (via) => ipcRenderer.invoke('print:handoff', via),
   openBambuConnectPage: () => ipcRenderer.invoke('open:bambu-connect-page'),
+  cameraStart: () => ipcRenderer.invoke('camera:start'),
+  cameraStop: () => ipcRenderer.invoke('camera:stop'),
+  onCameraFrame: (cb) => ipcRenderer.on('camera:frame', (_e, jpg) => cb(jpg)),
+  onCameraStatus: (cb) => ipcRenderer.on('camera:status', (_e, s) => cb(s)),
+  printerLight: (on) => ipcRenderer.invoke('printer:light', on),
   onPrinterState: (cb) => ipcRenderer.on('printer:state', (_e, s) => cb(s)),
   onUploadProgress: (cb) => ipcRenderer.on('print:upload', (_e, p) => cb(p)),
 });

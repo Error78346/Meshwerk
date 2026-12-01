@@ -19,7 +19,7 @@ app.on('browser-window-created', (_e, win) => {
     try {
       await wait(1200);
       log('panel: ' + await js(`(async () => {
-        document.querySelector('[data-tab=print]').click();
+        document.querySelector('[data-mode=slice]').click();
         await new Promise((r) => setTimeout(r, 300));
         const p = document.querySelector('#printpanel');
         return JSON.stringify({ visible: !p.classList.contains('hidden'), sections: p.querySelectorAll('details').length, ribbon: [...document.querySelectorAll('#ribbon .rb span')].map((s) => s.textContent) });
@@ -44,15 +44,17 @@ app.on('browser-window-created', (_e, win) => {
         await new Promise((r) => setTimeout(r, 300));
         const before = F.state.objects[0]; document.querySelector('#inGo').click();
         for (let i = 0; i < 100 && F.state.objects[0] === before; i++) await new Promise((r) => setTimeout(r, 100));
-        document.querySelector('[data-tab=print]').click(); await new Promise((r) => setTimeout(r, 200));
+        document.querySelector('[data-mode=slice]').click(); await new Promise((r) => setTimeout(r, 200));
         const r = await F.slicePrint();
         return r ? JSON.stringify({ filaments: r.filaments.map((f) => f.id + ':' + f.type + ':' + f.color + ':' + f.grams + 'g') }) : 'FAILED';
       })()`));
       log('handoff: ' + await js(`(async () => {
         const F = window.__forge;
         const info = await F.api.handoffInfo();
-        const r = await F.api.handoff('connect'); // not installed here: must report it, open nothing
-        document.querySelector('[data-tab=print]').click(); await new Promise((res) => setTimeout(res, 200));
+        // NEVER hand a test file to Bambu Connect / Bambu Studio: that opens a window on the user's
+        // screen (and could lead to a print). Only check the "not installed" answer when it isn't installed.
+        const r = info.connect ? 'skipped (Bambu Connect installed)' : await F.api.handoff('connect');
+        document.querySelector('[data-mode=slice]').click(); await new Promise((res) => setTimeout(res, 200));
         return JSON.stringify({ info, connectResult: r, ribbon: [...document.querySelectorAll('#ribbon .rb span')].map((s) => s.textContent), via: document.querySelector('#ppVia').value });
       })()`));
       const prepared = path.join(require('os').tmpdir(), 'Meshwerk prints');

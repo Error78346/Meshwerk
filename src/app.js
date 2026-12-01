@@ -11,7 +11,8 @@ import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
 import { unzipSync } from 'fflate';
 import { initShapeParams, openShapeSettings, hasParams } from './shapeparams.js';
-import { initPrintPanel, showPrintPanel, slice as slicePrint, printNow, saveSliced, control as printControl, openPrinterSetup, printerStatus, hasSlice, printVia } from './printpanel.js';
+import { initPrintPanel, showPrintPanel, slice as slicePrint, printNow, saveSliced, control as printControl, openPrinterSetup, printerStatus, hasSlice, printVia, printerInfo } from './printpanel.js';
+import { initPrinterPage, showPrinterPage, toggleCamera, cameraOn } from './printerpage.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -1584,7 +1585,17 @@ const TABS = {
       };
     }),
   ],
-  print: () => {
+  printer: () => {
+    const ps = printerStatus();
+    const info = printerInfo() || {};
+    return [
+      btn(ICONS.wifi, info.ip ? 'Printer settings' : 'Set up printer', () => openPrinterSetup(), !!ps.connected),
+      btn(ICONS.camera, cameraOn() ? 'Camera off' : 'Camera on', () => toggleCamera(), cameraOn(), !info.ip),
+      sep(),
+      field('', `<div class="note" style="max-width:260px">${ps.connected ? `Connected to ${info.name || 'the printer'}.` : info.ip ? 'Connecting to the printer…' : 'Connect your printer to see its status here.'} To start a print, use <b>Slice › Print</b>.</div>`),
+    ];
+  },
+  slice: () => {
     const ps = printerStatus();
     const lan = printVia() === 'lan';
     const busyPrint = lan && (ps.state === 'RUNNING' || ps.state === 'PAUSE' || ps.state === 'PREPARE');
@@ -1624,9 +1635,23 @@ function field(label, html, init) {
 function buildRibbon() {
   const r = $('#ribbon'); r.replaceChildren(...TABS[currentTab]());
 }
-document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => {
-  currentTab = b.dataset.tab;
-  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('active', x === b));
+// Top row: Edit / Slice / Print. Edit has its own row of tabs (Insert, Object, Modify, …).
+let uiMode = 'edit', lastEditTab = 'insert';
+document.body.classList.add('mode-edit');
+function setUiMode(mode) {
+  uiMode = mode;
+  for (const m of ['edit', 'slice', 'print']) document.body.classList.toggle('mode-' + m, m === mode);
+  document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('active', x.dataset.mode === mode));
+  currentTab = mode === 'edit' ? lastEditTab : mode === 'slice' ? 'slice' : 'printer';
+  if (mode !== 'edit' && state.tool) setTool(null);
+  buildRibbon();
+  window.dispatchEvent(new CustomEvent('meshwerk-mode', { detail: mode }));
+  resize();
+}
+document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => setUiMode(b.dataset.mode));
+document.querySelectorAll('#subtabs button').forEach((b) => b.onclick = () => {
+  currentTab = lastEditTab = b.dataset.tab;
+  document.querySelectorAll('#subtabs button').forEach((x) => x.classList.toggle('active', x === b));
   buildRibbon();
 });
 
@@ -1946,7 +1971,8 @@ const settingsCache = {};
 api.getSettings().then((s) => Object.assign(settingsCache, s));
 initPrintPanel({
   api, state, toast, busy, setBusy, ask, build3mf, buildBambu, markDirty, refreshAll, setColor, pushUndo, inlaysOf, settingsCache,
-  refreshRibbon: () => { if (currentTab === 'print') buildRibbon(); },
+  refreshRibbon: () => { if (currentTab === 'slice' || currentTab === 'printer') buildRibbon(); },
 });
-document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => showPrintPanel(currentTab === 'print')));
+initPrinterPage({ api, toast, openPrinterSetup, printVia, printControl, printerInfo, refreshRibbon: () => { if (currentTab === 'printer') buildRibbon(); } });
+window.addEventListener('meshwerk-mode', (e) => { showPrintPanel(e.detail === 'slice'); showPrinterPage(e.detail === 'print'); });
 Object.assign(window.__forge, { slicePrint, printNow, saveSliced, openPrinterSetup });

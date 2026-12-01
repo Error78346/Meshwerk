@@ -384,7 +384,9 @@ function connectPrinter() {
 ipcMain.handle('print:info', () => {
   const p = print();
   const c = printerConfig();
-  return { defaults: p.DEFAULTS, filamentTypes: p.FILAMENT_TYPES, layers: p.PROCESS_BY_LAYER.map((x) => x[0]), bambu: !!findBambu(),
+  let filamentDefaults = {};
+  try { filamentDefaults = p.filamentDefaults(findBambu()); } catch {}
+  return { defaults: p.DEFAULTS, filamentTypes: p.FILAMENT_TYPES, layers: p.PROCESS_BY_LAYER.map((x) => x[0]), bambu: !!findBambu(), filamentDefaults,
     printer: { ip: c.ip, serial: c.serial, name: c.name, hasCode: !!c.accessCode } };
 });
 ipcMain.handle('print:slice', async (e, { bytes, project, settings: s, filaments, name }) => {
@@ -445,6 +447,21 @@ ipcMain.handle('print:handoff', async (e, via) => {
   launchBambu(exe, file);
   return { ok: true, file };
 });
+// printer camera (P1S over the LAN), frames go to the window that asked
+const cameras = new Map(); // window -> Camera
+ipcMain.handle('camera:start', (e) => {
+  const w = winOf(e);
+  const c = printerConfig();
+  if (!c.ip || !c.accessCode) return { ok: false, error: 'Set up the printer first.' };
+  if (cameras.has(w)) cameras.get(w).stop();
+  const cam = new (print().Camera)(c, (jpg) => { if (!w.isDestroyed()) w.webContents.send('camera:frame', jpg); }, (st) => { if (!w.isDestroyed()) w.webContents.send('camera:status', st); });
+  cameras.set(w, cam);
+  w.once('closed', () => { cam.stop(); cameras.delete(w); });
+  cam.start();
+  return { ok: true };
+});
+ipcMain.handle('camera:stop', (e) => { const w = winOf(e); const cam = cameras.get(w); if (cam) { cam.stop(); cameras.delete(w); } return true; });
+ipcMain.handle('printer:light', (_e, on) => { if (!printer) throw new Error('The printer is not connected.'); printer.light(on); return true; });
 ipcMain.handle('open:bambu-connect-page', () => shell.openExternal('https://bambulab.com/en/software/bambu-connect'));
 ipcMain.handle('print:control', (_e, cmd) => { if (!printer) throw new Error('The printer is not connected.'); printer.control(cmd); return true; });
 app.whenReady().then(() => { if ((settings.printer || {}).ip) setTimeout(connectPrinter, 1500); });

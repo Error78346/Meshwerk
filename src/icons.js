@@ -46,6 +46,7 @@ export const ICONS = {
   play: s('<path d="M7 4l13 8-13 8z"/>'),
   pause: s('<path d="M7 4v16M17 4v16" stroke-width="3"/>'),
   stop: s('<rect x="5" y="5" width="14" height="14" rx="1.5"/>'),
+  camera: s('<path d="M3 8h3l2-3h8l2 3h3v11H3z"/><circle cx="12" cy="13" r="4"/>'),
   wifi: s('<path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/>'),
   sliders: s('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>'),
   more: s('<rect x="3" y="3" width="7" height="7" rx="1.5"/><circle cx="17.5" cy="6.5" r="3.5"/><path d="M6.5 14l3.5 7H3z"/><path d="M17.5 14v7M14 17.5h7"/>'),

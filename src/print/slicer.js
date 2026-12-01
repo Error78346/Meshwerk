@@ -123,4 +123,24 @@ function slice({ bambuExe, input, project = false, settings = {}, filaments = []
   });
 }
 
-module.exports = { slice, DEFAULTS, FILAMENT_TYPES, PROCESS_BY_LAYER };
+// default temperatures per filament type, from Bambu's own profiles (cached)
+let defaultsCache = null;
+function filamentDefaults(bambuExe) {
+  if (defaultsCache) return defaultsCache;
+  const roots = profileRoots(bambuExe);
+  const out = {};
+  for (const type of FILAMENT_TYPES) {
+    try {
+      const f = flatten(roots, 'filament', filamentProfile(roots, type));
+      const first = (k) => { const v = f[k]; const n = parseFloat(Array.isArray(v) ? v[0] : v); return Number.isFinite(n) ? n : null; };
+      out[type] = {
+        nozzle: first('nozzle_temperature'),
+        bed: { 'Cool Plate': first('cool_plate_temp'), 'Engineering Plate': first('eng_plate_temp'), 'High Temp Plate': first('hot_plate_temp'), 'Textured PEI Plate': first('textured_plate_temp') },
+      };
+    } catch {}
+  }
+  if (Object.keys(out).length) defaultsCache = out;
+  return out;
+}
+
+module.exports = { slice, DEFAULTS, FILAMENT_TYPES, PROCESS_BY_LAYER, filamentDefaults };

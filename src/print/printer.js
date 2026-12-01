@@ -100,6 +100,7 @@ class Printer {
     });
   }
   control(cmd) { this.publish({ print: { sequence_id: String(this.seq++), command: cmd } }); } // pause / resume / stop
+  light(on) { this.publish({ system: { sequence_id: String(this.seq++), command: 'ledctrl', led_node: 'chamber_light', led_mode: on ? 'on' : 'off', led_on_time: 500, led_off_time: 500, loop_times: 0, interval_time: 0 } }); }
 
   close() { clearInterval(this.full); if (this.client) this.client.end(true); }
 }
@@ -111,20 +112,36 @@ function deepMerge(a, b) {
   return out;
 }
 
+// fan speeds come as 0-15 steps
+const fanPct = (v) => (v === undefined || v === null || v === '' ? null : Math.round((Number(v) / 15) * 100));
+const HUMIDITY = { 5: 'Dry', 4: 'Low', 3: 'Medium', 2: 'High', 1: 'Wet' }; // AMS reports 5 (dry) … 1 (wet)
+const SPEED = { 1: 'Silent', 2: 'Standard', 3: 'Sport', 4: 'Ludicrous' };
+
 // the bits the UI shows
 function summary(s) {
   const p = s.print || {};
-  const ams = (((p.ams || {}).ams || [])[0] || {}).tray || [];
+  const unit = ((p.ams || {}).ams || [])[0] || {};
+  const ams = unit.tray || [];
+  const light = ((p.lights_report || []).find((l) => l.node === 'chamber_light') || {}).mode;
   return {
     connected: s.connected, error: s.error,
     state: p.gcode_state || (s.connected ? 'IDLE' : 'OFFLINE'),
     percent: p.mc_percent ?? null, minutesLeft: p.mc_remaining_time ?? null,
     layer: p.layer_num ?? null, layers: p.total_layer_num ?? null, file: p.subtask_name || '',
-    nozzle: p.nozzle_temper ?? null, bed: p.bed_temper ?? null,
+    nozzle: p.nozzle_temper ?? null, nozzleTarget: p.nozzle_target_temper ?? null,
+    bed: p.bed_temper ?? null, bedTarget: p.bed_target_temper ?? null, chamber: p.chamber_temper ?? null,
+    fans: { part: fanPct(p.cooling_fan_speed), aux: fanPct(p.big_fan1_speed), chamber: fanPct(p.big_fan2_speed), hotend: fanPct(p.heatbreak_fan_speed) },
+    speed: SPEED[p.spd_lvl] || null, light: light || null, wifi: p.wifi_signal || null,
+    errorCode: p.print_error || 0, hms: (p.hms || []).length,
+    ams: unit.id !== undefined ? { humidity: HUMIDITY[unit.humidity] || null, temp: unit.temp ? Number(unit.temp) : null } : null,
     trays: [0, 1, 2, 3].map((i) => {
       const t = ams.find((x) => String(x.id) === String(i)) || {};
-      return { slot: i, type: t.tray_type || '', color: t.tray_color ? '#' + String(t.tray_color).slice(0, 6) : '' };
+      const remain = Number(t.remain);
+      return { slot: i, type: t.tray_type || '', name: t.tray_sub_brands || '', color: t.tray_color ? '#' + String(t.tray_color).slice(0, 6) : '',
+        remain: Number.isFinite(remain) && remain >= 0 ? remain : null,
+        nozzleMin: t.nozzle_temp_min ? Number(t.nozzle_temp_min) : null, nozzleMax: t.nozzle_temp_max ? Number(t.nozzle_temp_max) : null };
     }),
+    activeTray: p.ams && p.ams.tray_now !== undefined ? Number(p.ams.tray_now) : null, // 255 = none
   };
 }
 

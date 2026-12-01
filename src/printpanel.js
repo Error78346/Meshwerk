@@ -143,8 +143,13 @@ function render() {
           <span class="pp-n">${i + 1}</span>
           ${isProj ? `<span class="pp-sw" style="background:${esc(s.color)}" title="${esc(s.preset)}"></span><span class="pp-type">${esc(s.type)}</span>`
             : `<input type="color" class="pp-col" value="${esc(s.color).slice(0, 7)}"><select class="pp-ft">${(info ? info.filamentTypes : ['PLA']).map((t) => `<option ${t === s.type ? 'selected' : ''}>${t}</option>`).join('')}</select>`}
-          <input type="number" class="pp-nt" placeholder="°C" title="Nozzle temperature (blank = filament default)" value="${esc(s.nozzleTemp)}">
-          <input type="number" class="pp-bt" placeholder="bed" title="Bed temperature (blank = filament default)" value="${esc(s.bedTemp)}">
+          ${(() => {
+            // show the filament's default temperatures; a value you type overrides it
+            const d = (!isProj && info && info.filamentDefaults && info.filamentDefaults[s.type]) || null;
+            const dn = d ? d.nozzle : null, db = d ? d.bed[v.curr_bed_type] : null;
+            return `<input type="number" class="pp-nt ${!s.nozzleTemp && dn ? 'dflt' : ''}" data-def="${dn ?? ''}" placeholder="°C" title="Nozzle temperature${dn ? ` (default ${dn}°)` : ''}" value="${esc(s.nozzleTemp || dn || '')}">
+              <input type="number" class="pp-bt ${!s.bedTemp && db != null ? 'dflt' : ''}" data-def="${db ?? ''}" placeholder="bed" title="Bed temperature${db != null ? ` (default ${db}° on ${v.curr_bed_type})` : ''}" value="${esc(s.bedTemp || (db ?? ''))}">`;
+          })()}
           ${!isProj ? `<button class="pp-assign" title="Print the selected objects with this filament">◂ sel</button>` : ''}
         </div>`).join('')}</div>
       ${!isProj ? '<button class="btn pp-full" id="ppAms">Use the filaments loaded in the AMS</button>' : '<div class="pp-note">Change filament types and slots in Bambu Studio.</div>'}
@@ -170,7 +175,7 @@ function render() {
     el.addEventListener(el.type === 'range' ? 'input' : 'change', () => {
       if (key === 'sparse_infill_density') panel.querySelector('#ppInf').textContent = el.value + '%';
       setValue(key, read());
-      if (key === 'curr_bed_type' && isProj) render(); // bed temps depend on the plate
+      if (key === 'curr_bed_type') render(); // bed temperatures depend on the plate
     });
     el.addEventListener('keydown', (e) => e.stopPropagation());
   });
@@ -185,10 +190,15 @@ function render() {
     }
     const update = () => {
       const all = plainSlots();
-      all[i] = { type: row.querySelector('.pp-ft').value, color: row.querySelector('.pp-col').value, nozzleTemp: nt.value ? +nt.value : '', bedTemp: bt.value ? +bt.value : '' };
+      const typeChanged = all[i].type !== row.querySelector('.pp-ft').value;
+      // a value equal to the default is not an override
+      const own = (el) => (el.value && !typeChanged && +el.value !== +el.dataset.def ? +el.value : '');
+      all[i] = { type: row.querySelector('.pp-ft').value, color: row.querySelector('.pp-col').value, nozzleTemp: own(nt), bedTemp: own(bt) };
       savePlain(null, all);
       recolorSlot(i + 1, all[i].color);
       invalidate();
+      if (typeChanged) render(); // new filament: show its default temperatures
+      else { nt.classList.toggle('dflt', !all[i].nozzleTemp); bt.classList.toggle('dflt', !all[i].bedTemp); }
     };
     row.querySelector('.pp-ft').onchange = update;
     row.querySelector('.pp-col').onchange = update;
@@ -337,6 +347,7 @@ export async function control(cmd) {
 }
 
 export const printerStatus = () => printerState;
+export const printerInfo = () => info && info.printer;
 export const hasSlice = () => !!lastSlice && !lastSlice.stale && lastSlice.version === ctx.state.version;
 
 // ---------------- printer setup ----------------
