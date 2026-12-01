@@ -59,10 +59,14 @@ function objectsDir() {
   return dir;
 }
 
+// automated tests (MESHWERK_TEST=1): windows live off-screen, with no taskbar button and no focus
+// steal, so they never interrupt the user. Hiding/minimizing instead would throttle rendering.
+const TEST = process.env.MESHWERK_TEST === '1';
+
 function createWindow(openPath = null) {
   // cascade new windows from the focused one, keeping them on screen
-  const opts = { width: 1400, height: 900 };
-  const from = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().at(-1);
+  const opts = TEST ? { x: -20000, y: -20000, width: 1400, height: 900, skipTaskbar: true, enableLargerThanScreen: true } : { width: 1400, height: 900 };
+  const from = TEST ? null : BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().at(-1);
   if (from && !from.isMaximized() && !from.isFullScreen()) {
     const b = from.getBounds();
     const area = screen.getDisplayMatching(b).workArea;
@@ -89,19 +93,20 @@ function createWindow(openPath = null) {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
-      backgroundThrottling: true,
+      backgroundThrottling: !TEST,
       v8CacheOptions: 'bypassHeatCheck', // cache compiled JS from the first run on
     },
   });
   winState.set(win, { dirty: false, forceClose: false, pendingOpen: openPath });
 
   // never stay invisible: show even if the first paint is slow
-  const showTimer = setTimeout(() => { if (!win.isDestroyed() && !win.isVisible()) win.show(); }, 2500);
+  const reveal = () => { if (TEST) { win.setPosition(-20000, -20000); win.showInactive(); } else win.show(); };
+  const showTimer = setTimeout(() => { if (!win.isDestroyed() && !win.isVisible()) reveal(); }, 2500);
   win.once('show', () => clearTimeout(showTimer));
   win.removeMenu();
   win.loadFile(path.join(__dirname, 'dist', 'index.html'));
   win.once('ready-to-show', () => {
-    win.show();
+    reveal();
     // quiet update check once per run, a few seconds after start (installed builds only)
     if (!updateChecked && app.isPackaged && settings.autoUpdate !== false) {
       updateChecked = true;

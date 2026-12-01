@@ -5,6 +5,7 @@ const path = require('path');
 const outDir = process.argv[process.argv.length - 1];
 fs.mkdirSync(outDir, { recursive: true });
 app.setPath('userData', path.join(outDir, 'userdata'));
+process.env.MESHWERK_TEST = '1'; // windows stay off-screen, no taskbar, no focus
 require('../main.js');
 
 const log = (s) => fs.appendFileSync(path.join(outDir, 'live.txt'), s + '\n');

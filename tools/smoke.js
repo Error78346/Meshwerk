@@ -6,6 +6,7 @@ const outDir = process.argv[process.argv.length - 1];
 fs.mkdirSync(outDir, { recursive: true });
 // own profile, so it never collides with a Meshwerk the user has open
 app.setPath('userData', path.join(outDir, 'userdata'));
+process.env.MESHWERK_TEST = '1'; // windows stay off-screen, no taskbar, no focus
 require('../main.js');
 let started = false;
 

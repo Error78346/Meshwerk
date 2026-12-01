@@ -5,6 +5,7 @@ const path = require('path');
 const outDir = process.argv[process.argv.length - 1];
 fs.mkdirSync(outDir, { recursive: true });
 app.setPath('userData', path.join(outDir, 'userdata'));
+process.env.MESHWERK_TEST = '1'; // windows stay off-screen, no taskbar, no focus
 require('../main.js');
 
 const log = (s) => fs.appendFileSync(path.join(outDir, 'live.txt'), s + '\n');
@@ -22,6 +23,7 @@ app.on('browser-window-created', (_e, win) => {
       const val = (key) => +document.querySelector('input[data-k="' + key + '"]').value;`;
     try {
       await wait(800);
+      log('window: ' + JSON.stringify(win.getBounds()) + ' focused=' + win.isFocused() + ' taskbar-skipped');
       log('tube: ' + await js(`(async () => { ${helpers}
         F.insertShape('tube'); const m = F.state.objects.at(-1); F.setSelection([m]); F.openShapeSettings();
         set('wall', 1); const a = { inner: val('inner'), ...size(m) };

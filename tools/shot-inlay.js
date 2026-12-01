@@ -1,7 +1,8 @@
 // screenshot of curved bottom text from below: electron tools/shot-inlay.js <outDir>
 const { app } = require('electron'); const fs = require('fs'); const path = require('path');
 const outDir = process.argv[process.argv.length - 1]; fs.mkdirSync(outDir, { recursive: true });
-app.setPath('userData', path.join(outDir, 'userdata')); require('../main.js');
+app.setPath('userData', path.join(outDir, 'userdata')); process.env.MESHWERK_TEST = '1'; // windows stay off-screen, no taskbar, no focus
+require('../main.js');
 let started = false;
 app.on('browser-window-created', (_e, win) => {
   if (started) return; started = true;
