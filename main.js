@@ -423,6 +423,29 @@ ipcMain.handle('print:send', async (e, opts) => {
   printer.start(remote, opts || {});
   return remote;
 });
+// hand the sliced file to Bambu's own apps (no Developer mode needed):
+//  connect: Bambu Connect, Bambu's official sender for third-party slicers (bambu-connect:// link)
+//  studio:  open the sliced file in Bambu Studio, which shows it ready to print
+const bambuConnectInstalled = () => { try { return !!app.getApplicationNameForProtocol('bambu-connect://'); } catch { return false; } };
+ipcMain.handle('print:handoff-info', () => ({ connect: bambuConnectInstalled(), studio: !!findBambu() }));
+ipcMain.handle('print:handoff', async (e, via) => {
+  const s = lastSlice.get(winOf(e));
+  if (!s) throw new Error('Slice first.');
+  const dir = path.join(app.getPath('temp'), 'Meshwerk prints');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${s.name}.gcode.3mf`);
+  fs.copyFileSync(s.path, file);
+  if (via === 'connect') {
+    if (!bambuConnectInstalled()) return { ok: false, missing: 'connect' };
+    await shell.openExternal(`bambu-connect://import-file?path=${encodeURIComponent(file)}&name=${encodeURIComponent(s.name)}&version=1.0.0`);
+    return { ok: true, file };
+  }
+  const exe = findBambu();
+  if (!exe) return { ok: false, missing: 'studio' };
+  launchBambu(exe, file);
+  return { ok: true, file };
+});
+ipcMain.handle('open:bambu-connect-page', () => shell.openExternal('https://bambulab.com/en/software/bambu-connect'));
 ipcMain.handle('print:control', (_e, cmd) => { if (!printer) throw new Error('The printer is not connected.'); printer.control(cmd); return true; });
 app.whenReady().then(() => { if ((settings.printer || {}).ip) setTimeout(connectPrinter, 1500); });
 

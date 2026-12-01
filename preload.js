@@ -37,6 +37,9 @@ contextBridge.exposeInMainWorld('forge', {
   connectPrinter: () => ipcRenderer.invoke('printer:connect'),
   sendPrint: (opts) => ipcRenderer.invoke('print:send', opts),
   printControl: (cmd) => ipcRenderer.invoke('print:control', cmd),
+  handoffInfo: () => ipcRenderer.invoke('print:handoff-info'),
+  handoff: (via) => ipcRenderer.invoke('print:handoff', via),
+  openBambuConnectPage: () => ipcRenderer.invoke('open:bambu-connect-page'),
   onPrinterState: (cb) => ipcRenderer.on('printer:state', (_e, s) => cb(s)),
   onUploadProgress: (cb) => ipcRenderer.on('print:upload', (_e, p) => cb(p)),
 });

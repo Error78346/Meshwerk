@@ -11,7 +11,7 @@ import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
 import { unzipSync } from 'fflate';
 import { initShapeParams, openShapeSettings, hasParams } from './shapeparams.js';
-import { initPrintPanel, showPrintPanel, slice as slicePrint, printNow, saveSliced, control as printControl, openPrinterSetup, printerStatus, hasSlice } from './printpanel.js';
+import { initPrintPanel, showPrintPanel, slice as slicePrint, printNow, saveSliced, control as printControl, openPrinterSetup, printerStatus, hasSlice, printVia } from './printpanel.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -1586,18 +1586,21 @@ const TABS = {
   ],
   print: () => {
     const ps = printerStatus();
-    const busyPrint = ps.state === 'RUNNING' || ps.state === 'PAUSE' || ps.state === 'PREPARE';
+    const lan = printVia() === 'lan';
+    const busyPrint = lan && (ps.state === 'RUNNING' || ps.state === 'PAUSE' || ps.state === 'PREPARE');
+    const viaLabel = { connect: 'Bambu Connect', studio: 'Bambu Studio', lan: 'printer' }[printVia()];
     return [
       btn(ICONS.slice, 'Slice', () => slicePrint()),
       btn(ICONS.printer, hasSlice() ? 'Print' : 'Slice & print', () => printNow(), false, busyPrint),
       btn(ICONS.save, 'Save sliced file', () => saveSliced()),
-      sep(),
+      field('', `<div class="note" style="max-width:150px">Print sends to <b>${viaLabel}</b>. Change it under “When printing”.</div>`),
+      ...(!lan ? [] : [sep()]),
       ...(busyPrint ? [
         ps.state === 'PAUSE' ? btn(ICONS.play, 'Resume', () => printControl('resume')) : btn(ICONS.pause, 'Pause', () => printControl('pause')),
         btn(ICONS.stop, 'Stop', () => printControl('stop')),
         sep(),
       ] : []),
-      btn(ICONS.wifi, ps.connected ? 'Printer' : 'Set up printer', () => openPrinterSetup(), ps.connected),
+      ...(lan ? [btn(ICONS.wifi, ps.connected ? 'Printer' : 'Set up printer', () => openPrinterSetup(), ps.connected)] : []),
     ];
   },
   help: () => [

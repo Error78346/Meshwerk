@@ -48,6 +48,15 @@ app.on('browser-window-created', (_e, win) => {
         const r = await F.slicePrint();
         return r ? JSON.stringify({ filaments: r.filaments.map((f) => f.id + ':' + f.type + ':' + f.color + ':' + f.grams + 'g') }) : 'FAILED';
       })()`));
+      log('handoff: ' + await js(`(async () => {
+        const F = window.__forge;
+        const info = await F.api.handoffInfo();
+        const r = await F.api.handoff('connect'); // not installed here: must report it, open nothing
+        document.querySelector('[data-tab=print]').click(); await new Promise((res) => setTimeout(res, 200));
+        return JSON.stringify({ info, connectResult: r, ribbon: [...document.querySelectorAll('#ribbon .rb span')].map((s) => s.textContent), via: document.querySelector('#ppVia').value });
+      })()`));
+      const prepared = path.join(require('os').tmpdir(), 'Meshwerk prints');
+      log('prepared files: ' + (fs.existsSync(prepared) ? fs.readdirSync(prepared).join(', ') : 'none'));
       await wait(300);
       fs.writeFileSync(path.join(outDir, 'p1-print-tab.png'), (await win.capturePage()).toPNG());
       // listen for printers announcing themselves on the LAN (receive only)

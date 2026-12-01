@@ -25,6 +25,7 @@ export async function initPrintPanel(context) {
   ctx.api.onPrinterState((s) => { printerState = s; renderStatus(); ctx.refreshRibbon(); });
   ctx.api.onUploadProgress((p) => ctx.setBusy(`Sending to the printer`, p));
   try { info = await ctx.api.printInfo(); } catch (e) { console.warn('print backend', e); }
+  try { handoff = await ctx.api.handoffInfo(); } catch {}
 }
 
 // ---------------- settings model ----------------
@@ -149,8 +150,16 @@ function render() {
       ${!isProj ? '<button class="btn pp-full" id="ppAms">Use the filaments loaded in the AMS</button>' : '<div class="pp-note">Change filament types and slots in Bambu Studio.</div>'}
     </details>
     <details class="pp-sec" open><summary>When printing</summary>
-      <label class="chk"><input type="checkbox" id="ppLevel" ${ctx.settingsCache.printLevel !== false ? 'checked' : ''}> Bed leveling</label>
-      <label class="chk"><input type="checkbox" id="ppTimelapse" ${ctx.settingsCache.printTimelapse ? 'checked' : ''}> Timelapse</label>
+      <label>Send prints with <select id="ppVia">
+        <option value="connect" ${printVia() === 'connect' ? 'selected' : ''}>Bambu Connect</option>
+        <option value="studio" ${printVia() === 'studio' ? 'selected' : ''}>Bambu Studio</option>
+        <option value="lan" ${printVia() === 'lan' ? 'selected' : ''}>Direct (Developer mode)</option>
+      </select></label>
+      <div class="pp-note" id="ppViaNote">${viaNote()}</div>
+      <div id="ppLanOpts" class="${printVia() === 'lan' ? '' : 'hidden'}">
+        <label class="chk"><input type="checkbox" id="ppLevel" ${ctx.settingsCache.printLevel !== false ? 'checked' : ''}> Bed leveling</label>
+        <label class="chk"><input type="checkbox" id="ppTimelapse" ${ctx.settingsCache.printTimelapse ? 'checked' : ''}> Timelapse</label>
+      </div>
     </details>
     <div class="pp-sec" id="ppResult"></div>`;
 
@@ -188,6 +197,12 @@ function render() {
   });
   const ams = panel.querySelector('#ppAms');
   if (ams) ams.onclick = useAms;
+  panel.querySelector('#ppVia').onchange = (e) => {
+    ctx.settingsCache.printVia = e.target.value; ctx.api.setSettings({ printVia: e.target.value });
+    panel.querySelector('#ppViaNote').innerHTML = viaNote();
+    panel.querySelector('#ppLanOpts').classList.toggle('hidden', e.target.value !== 'lan');
+    ctx.refreshRibbon();
+  };
   panel.querySelector('#ppLevel').onchange = (e) => { ctx.settingsCache.printLevel = e.target.checked; ctx.api.setSettings({ printLevel: e.target.checked }); };
   panel.querySelector('#ppTimelapse').onchange = (e) => { ctx.settingsCache.printTimelapse = e.target.checked; ctx.api.setSettings({ printTimelapse: e.target.checked }); };
   renderStatus();
@@ -268,7 +283,33 @@ export async function slice() {
   });
 }
 
+// how prints leave Meshwerk: Bambu Connect / Bambu Studio (no Developer mode needed) or direct LAN
+let handoff = { connect: false, studio: true };
+export const printVia = () => ctx.settingsCache.printVia || (handoff.connect ? 'connect' : 'studio');
+function viaNote() {
+  const v = printVia();
+  if (v === 'connect') return handoff.connect
+    ? 'Bambu\'s official sender: confirm the printer and AMS slots in its window, then it prints. Works without Developer mode.'
+    : 'Bambu Connect isn\'t installed. It\'s free from Bambu Lab: <a href="#" id="ppGetConnect">get Bambu Connect</a>. Until then, choose Bambu Studio.';
+  if (v === 'studio') return 'Opens the sliced file in Bambu Studio, ready to print: check the preview and click Print there.';
+  return 'Sends straight to the printer over your network. Needs LAN Only + Developer mode on the printer (Print › Set up printer).';
+}
+document.addEventListener('click', (e) => { if (e.target && e.target.id === 'ppGetConnect') { e.preventDefault(); ctx.api.openBambuConnectPage(); } });
+
 export async function printNow() {
+  try { handoff = await ctx.api.handoffInfo(); } catch {}
+  const via = printVia();
+  if (via !== 'lan') {
+    if (!lastSlice || lastSlice.stale || lastSlice.version !== ctx.state.version) { if (!(await slice())) return; }
+    const r = await ctx.api.handoff(via).catch((e) => ({ ok: false, error: String(e.message || e) }));
+    if (r.ok) ctx.toast(via === 'connect' ? 'Sent to Bambu Connect: confirm the printer there' : 'Opened in Bambu Studio: click Print there');
+    else if (r.missing === 'connect') {
+      const a = await ctx.ask('Bambu Connect isn\'t installed', 'Bambu Connect is Bambu Lab\'s free app for sending prints from other programs (no Developer mode needed).\n\nGet it from Bambu Lab, or send this print through Bambu Studio instead.', ['Use Bambu Studio', 'Get Bambu Connect', 'Cancel']);
+      if (a === 0) { ctx.settingsCache.printVia = 'studio'; ctx.api.setSettings({ printVia: 'studio' }); if (panel && !panel.classList.contains('hidden')) render(); return printNow(); }
+      if (a === 1) ctx.api.openBambuConnectPage();
+    } else ctx.toast(r.missing === 'studio' ? 'Bambu Studio was not found' : (r.error || 'Could not hand the print over'), true);
+    return;
+  }
   if (!printerState.connected) { openPrinterSetup(); return; }
   if (!lastSlice || lastSlice.stale || lastSlice.version !== ctx.state.version) { if (!(await slice())) return; }
   const r = lastSlice;
