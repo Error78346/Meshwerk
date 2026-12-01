@@ -415,6 +415,36 @@ ipcMain.handle('printer:save', (_e, { ip, serial, name, accessCode }) => {
   return true;
 });
 ipcMain.handle('printer:connect', () => { connectPrinter(); return true; });
+
+// "Import from Bambu Studio": the printer Bambu Studio already knows (serial + LAN access code from its
+// own config), done only when the user clicks the button. The access code goes straight into Meshwerk's
+// encrypted settings here in the main process; it is never sent to the window.
+function studioConfPath() {
+  if (TEST && process.env.MESHWERK_STUDIO_CONF) return process.env.MESHWERK_STUDIO_CONF;
+  return path.join(app.getPath('appData'), 'BambuStudio', 'BambuStudio.conf');
+}
+ipcMain.handle('printer:import-studio', async () => {
+  let conf;
+  try { conf = JSON.parse(fs.readFileSync(studioConfPath(), 'utf8')); }
+  catch { return { ok: false, reason: 'Bambu Studio\'s settings were not found on this computer.' }; }
+  const codes = { ...(conf.access_code || {}), ...(conf.user_access_code || {}) };
+  const serials = Object.keys(codes).filter((k) => typeof codes[k] === 'string' && codes[k].trim());
+  if (!serials.length) return { ok: false, reason: 'Bambu Studio has no saved access code for a printer. Connect to the printer once in Bambu Studio (Device tab), or type the details here.' };
+  const serial = serials.includes(conf.user_last_selected_machine) ? conf.user_last_selected_machine : serials[0];
+  // Bambu Studio doesn't store the IP: find the printer on the network by its serial
+  let found = null;
+  try { found = (await print().discover(6000)).find((p) => p.serial === serial) || null; } catch {}
+  const prev = settings.printer || {};
+  const code = codes[serial].trim();
+  settings.printer = {
+    ...prev, serial, ip: found ? found.ip : (prev.serial === serial ? prev.ip || '' : ''),
+    name: found && found.name ? found.name : prev.name || 'P1S',
+    code: safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(code).toString('base64') : Buffer.from(code).toString('base64'),
+  };
+  saveSettings();
+  if (settings.printer.ip) connectPrinter();
+  return { ok: true, serial, ip: settings.printer.ip, name: settings.printer.name, foundIp: !!found, printers: serials.length };
+});
 ipcMain.handle('print:send', async (e, opts) => {
   const w = winOf(e);
   const s = lastSlice.get(w);

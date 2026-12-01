@@ -359,7 +359,8 @@ export async function openPrinterSetup() {
     <div class="sheet-head"><h2>Printer</h2><button class="sheet-x" title="Close (Esc)">×</button></div>
     <div class="pp-setup">
       <p class="pp-note">Meshwerk talks to your P1S over your home network. On the printer: <b>Settings › Network</b> (or <b>LAN Only</b> on the WLAN page): turn on <b>LAN Only mode</b> and <b>Developer mode</b>, then read the <b>Access Code</b> shown there. The code is stored encrypted on this PC.</p>
-      <button class="btn" id="psFind">Find printers on my network</button> <span id="psFound" class="pp-note"></span>
+      <div class="row" style="justify-content:flex-start;margin-top:0"><button class="btn primary" id="psImport">Import from Bambu Studio</button><button class="btn" id="psFind">Find printers on my network</button></div>
+      <div id="psFound" class="pp-note"></div>
       <label>Name<input id="psName" value="${esc(c.name || 'P1S')}"></label>
       <label>IP address<input id="psIp" placeholder="192.168.1.50" value="${esc(c.ip)}"></label>
       <label>Serial number<input id="psSerial" placeholder="01P00A…" value="${esc(c.serial)}"></label>
@@ -371,6 +372,20 @@ export async function openPrinterSetup() {
   card.querySelectorAll('input').forEach((el) => el.addEventListener('keydown', (e) => e.stopPropagation()));
   const close = () => { sheet.classList.add('hidden'); card.innerHTML = ''; };
   $('.sheet-x').onclick = close; $('#psCancel').onclick = close;
+  $('#psImport').onclick = async () => {
+    $('#psFound').textContent = 'Reading Bambu Studio\'s printer and looking for it on your network…';
+    const r = await ctx.api.importPrinterFromStudio().catch((e) => ({ ok: false, reason: String(e.message || e) }));
+    if (!r.ok) { $('#psFound').textContent = r.reason; return; }
+    $('#psSerial').value = r.serial; $('#psIp').value = r.ip || ''; if (r.name) $('#psName').value = r.name;
+    $('#psCode').value = ''; $('#psCode').placeholder = '•••••••• (imported from Bambu Studio)';
+    c.hasCode = true;
+    info = await ctx.api.printInfo();
+    $('#psFound').textContent = r.foundIp
+      ? `Imported ${r.name || 'the printer'} (${r.ip}) from Bambu Studio and connecting.${r.printers > 1 ? ' Bambu Studio knows several printers; this is the one it used last.' : ''}`
+      : 'Imported the serial number and access code. The printer didn\'t answer on the network, so type its IP address (printer screen: Settings › WLAN) and press Save.';
+    renderStatus();
+    if (r.foundIp) setTimeout(close, 1800);
+  };
   $('#psFind').onclick = async () => {
     $('#psFound').textContent = 'Looking…';
     const list = await ctx.api.discoverPrinters().catch(() => []);

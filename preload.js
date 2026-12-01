@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('forge', {
   discoverPrinters: () => ipcRenderer.invoke('printer:discover'),
   savePrinter: (cfg) => ipcRenderer.invoke('printer:save', cfg),
   connectPrinter: () => ipcRenderer.invoke('printer:connect'),
+  importPrinterFromStudio: () => ipcRenderer.invoke('printer:import-studio'),
   sendPrint: (opts) => ipcRenderer.invoke('print:send', opts),
   printControl: (cmd) => ipcRenderer.invoke('print:control', cmd),
   handoffInfo: () => ipcRenderer.invoke('print:handoff-info'),
