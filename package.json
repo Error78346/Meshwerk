@@ -1,7 +1,7 @@
 {
   "name": "meshwerk",
   "productName": "Meshwerk",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Fast 3D builder with one-click Bambu Studio integration",
   "main": "main.js",
   "author": {

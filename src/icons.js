@@ -41,6 +41,7 @@ export const ICONS = {
   grid: s('<path d="M3 3h18v18H3zM3 9h18M3 15h18M9 3v18M15 3v18"/>'),
   keys: s('<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h0M10 10h0M14 10h0M18 10h0M7 14h10"/>'),
   inlay: s('<path d="M3 8l9-5 9 5v8l-9 5-9-5z"/><path d="M3 16l9 5 9-5" stroke-opacity=".5"/><path d="M8.5 15.5h7M12 12.5v6" stroke-width="2.2"/>'),
+  sliders: s('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>'),
   more: s('<rect x="3" y="3" width="7" height="7" rx="1.5"/><circle cx="17.5" cy="6.5" r="3.5"/><path d="M6.5 14l3.5 7H3z"/><path d="M17.5 14v7M14 17.5h7"/>'),
   update: s('<path d="M21 12a9 9 0 1 1-3-6.7"/><path d="M21 3v6h-6"/><path d="M12 8v5l3 2"/>'),
   info: s('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>'),

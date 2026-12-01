@@ -10,6 +10,7 @@ import { SHAPES, makeShape, loadFont, makeText } from './shapes.js';
 import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
 import { unzipSync } from 'fflate';
+import { initShapeParams, openShapeSettings, hasParams } from './shapeparams.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -1522,6 +1523,7 @@ const TABS = {
     btn(ICONS.arrange, 'Arrange', arrange),
   ],
   edit: () => [
+    btn(ICONS.sliders, 'Shape settings', openShapeSettings, state.tool === 'shape', !(state.selection.length === 1 && hasParams(state.selection[0]))),
     btn(ICONS.inlay, 'Bottom inlay', openInlay, state.tool === 'inlay', state.selection.length !== 1),
     btn(ICONS.split, 'Split', openSplit, state.tool === 'split', state.selection.length !== 1),
     btn(ICONS.simplify, 'Simplify', openSimplify, state.tool === 'simplify', !state.selection.length),
@@ -1668,6 +1670,7 @@ sizeInputs.forEach((inp, i) => {
 function refreshUI() {
   const has = state.selection.length > 0;
   $('#objbar').classList.toggle('hidden', !has);
+  $('#shapeBtn').classList.toggle('hidden', !(state.selection.length === 1 && hasParams(state.selection[0])));
   refreshSizeFields();
   refreshList();
   refreshStats();
@@ -1901,3 +1904,14 @@ initInlay({
   viewBottom: (m) => frameBox(worldBox([m]), new THREE.Vector3(0.25, -0.35, -1).normalize()),
 });
 Object.assign(window.__forge, { openInlay, inlaysOf, inlayPreviewReady });
+
+// Edit › Shape settings: real dimensions for primitives (src/shapeparams.js)
+initShapeParams({ state, panel, setTool, toast, pushUndo, worldBox, prepGeometry, dropToPlate, refreshAll });
+$('#shapeBtn').onclick = openShapeSettings;
+// double-click a shape to open its settings
+viewport.addEventListener('dblclick', (ev) => {
+  if (ev.target !== renderer.domElement || state.busy) return;
+  const hit = pick(ev);
+  if (hit && hasParams(hit.object)) { setSelection([hit.object]); openShapeSettings(); }
+});
+Object.assign(window.__forge, { openShapeSettings, hasParams });

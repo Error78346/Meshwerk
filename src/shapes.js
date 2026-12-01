@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import opentype from 'opentype.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 function tidy(g) {
   for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
@@ -22,33 +23,97 @@ function starShape(outer, inner, points) {
   return sh;
 }
 
+// Every primitive is built from named dimensions (mm). fields drive the Shape settings panel;
+// axis says which way object scaling stretches a value; link() keeps related values consistent.
+const MIN_WALL = 0.2;
 export const SHAPES = {
-  cube: { label: 'Cube', make: () => new THREE.BoxGeometry(20, 20, 20) },
-  cylinder: { label: 'Cylinder', make: () => new THREE.CylinderGeometry(10, 10, 20, 96, 1).rotateX(Math.PI / 2) },
-  sphere: { label: 'Sphere', make: () => new THREE.SphereGeometry(10, 72, 36) },
-  cone: { label: 'Cone', make: () => new THREE.CylinderGeometry(0, 10, 20, 96, 1).rotateX(Math.PI / 2) },
-  torus: { label: 'Torus', make: () => new THREE.TorusGeometry(10, 3.5, 36, 108) },
-  pyramid: { label: 'Pyramid', make: () => new THREE.ConeGeometry(14.14, 20, 4, 1).rotateY(Math.PI / 4).rotateX(Math.PI / 2) },
+  cube: {
+    label: 'Cube',
+    defaults: { width: 20, depth: 20, height: 20, radius: 0 },
+    fields: [['width', 'Width', 'x'], ['depth', 'Depth', 'y'], ['height', 'Height', 'z'], ['radius', 'Corner radius', 'xy', 0]],
+    link(p) { p.radius = Math.min(Math.max(0, p.radius), Math.min(p.width, p.depth, p.height) / 2 - 0.01); },
+    make: (p) => p.radius > 0.01 ? new RoundedBoxGeometry(p.width, p.depth, p.height, 6, p.radius) : new THREE.BoxGeometry(p.width, p.depth, p.height),
+  },
+  cylinder: {
+    label: 'Cylinder',
+    defaults: { diameter: 20, height: 20, sides: 96 },
+    fields: [['diameter', 'Diameter', 'xy'], ['height', 'Height', 'z'], ['sides', 'Sides', null, 3, 'int']],
+    make: (p) => new THREE.CylinderGeometry(p.diameter / 2, p.diameter / 2, p.height, p.sides, 1).rotateX(Math.PI / 2),
+  },
+  sphere: {
+    label: 'Sphere',
+    defaults: { diameter: 20 },
+    fields: [['diameter', 'Diameter', 'xyz']],
+    make: (p) => new THREE.SphereGeometry(p.diameter / 2, 72, 36),
+  },
+  cone: {
+    label: 'Cone',
+    defaults: { bottom: 20, top: 0, height: 20, sides: 96 },
+    fields: [['bottom', 'Bottom Ø', 'xy', 0], ['top', 'Top Ø', 'xy', 0], ['height', 'Height', 'z'], ['sides', 'Sides', null, 3, 'int']],
+    link(p) { if (p.bottom < 0.1 && p.top < 0.1) p.bottom = 0.1; },
+    make: (p) => new THREE.CylinderGeometry(p.top / 2, p.bottom / 2, p.height, p.sides, 1).rotateX(Math.PI / 2),
+  },
+  torus: {
+    label: 'Torus',
+    defaults: { outer: 27, inner: 13, thickness: 7 },
+    fields: [['outer', 'Outer Ø', 'xy'], ['inner', 'Inner Ø (hole)', 'xy', 0], ['thickness', 'Ring thickness', 'z']],
+    // outer = inner + 2 * thickness
+    link(p, changed) {
+      if (changed === 'outer') p.inner = Math.max(0, p.outer - 2 * p.thickness);
+      else if (changed === 'inner') p.outer = p.inner + 2 * p.thickness;
+      else p.inner = Math.max(0, p.outer - 2 * p.thickness);
+      if (p.inner === 0) p.thickness = p.outer / 2;
+    },
+    make: (p) => new THREE.TorusGeometry((p.outer - p.thickness) / 2, p.thickness / 2, 36, 108),
+  },
+  pyramid: {
+    label: 'Pyramid',
+    defaults: { width: 20, height: 20, sides: 4 },
+    fields: [['width', 'Base width', 'xy'], ['height', 'Height', 'z'], ['sides', 'Sides', null, 3, 'int']],
+    link(p) { p.sides = Math.min(64, Math.max(3, Math.round(p.sides))); },
+    // width = distance across the flats of the base
+    make: (p) => new THREE.ConeGeometry(p.width / 2 / Math.cos(Math.PI / p.sides), p.height, p.sides, 1).rotateY(Math.PI / p.sides).rotateX(Math.PI / 2),
+  },
   tube: {
     label: 'Tube',
-    make: () => {
-      const sh = new THREE.Shape().absarc(0, 0, 10, 0, Math.PI * 2, false);
-      sh.holes.push(new THREE.Path().absarc(0, 0, 7, 0, Math.PI * 2, true));
-      return new THREE.ExtrudeGeometry(sh, { depth: 20, bevelEnabled: false, curveSegments: 96 });
+    defaults: { outer: 20, inner: 14, wall: 3, height: 20 },
+    fields: [['outer', 'Outer Ø', 'xy'], ['inner', 'Inner Ø', 'xy'], ['wall', 'Wall thickness', 'xy'], ['height', 'Height', 'z']],
+    // outer = inner + 2 * wall; changing the outer keeps the wall
+    link(p, changed) {
+      if (changed === 'inner') { p.inner = Math.min(p.inner, p.outer - 2 * MIN_WALL); p.wall = (p.outer - p.inner) / 2; }
+      else if (changed === 'wall') { p.wall = Math.min(Math.max(MIN_WALL, p.wall), p.outer / 2 - 0.05); p.inner = p.outer - 2 * p.wall; }
+      else { p.wall = Math.min(p.wall, p.outer / 2 - 0.05); p.inner = p.outer - 2 * p.wall; }
+    },
+    make: (p) => {
+      const sh = new THREE.Shape().absarc(0, 0, p.outer / 2, 0, Math.PI * 2, false);
+      sh.holes.push(new THREE.Path().absarc(0, 0, p.inner / 2, 0, Math.PI * 2, true));
+      return new THREE.ExtrudeGeometry(sh, { depth: p.height, bevelEnabled: false, curveSegments: 96 });
     },
   },
   wedge: {
     label: 'Wedge',
-    make: () => {
-      const sh = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(20, 0), new THREE.Vector2(0, 20)]);
-      return new THREE.ExtrudeGeometry(sh, { depth: 20, bevelEnabled: false }).rotateX(Math.PI / 2);
+    defaults: { width: 20, depth: 20, height: 20 },
+    fields: [['width', 'Width', 'x'], ['depth', 'Depth', 'y'], ['height', 'Height', 'z']],
+    make: (p) => {
+      const sh = new THREE.Shape([new THREE.Vector2(0, 0), new THREE.Vector2(p.width, 0), new THREE.Vector2(0, p.height)]);
+      return new THREE.ExtrudeGeometry(sh, { depth: p.depth, bevelEnabled: false }).rotateX(Math.PI / 2);
     },
   },
-  star: { label: 'Star', make: () => new THREE.ExtrudeGeometry(starShape(12, 5.5, 5), { depth: 5, bevelEnabled: false }) },
+  star: {
+    label: 'Star',
+    defaults: { outer: 24, inner: 11, points: 5, thickness: 5 },
+    fields: [['outer', 'Outer Ø', 'xy'], ['inner', 'Inner Ø', 'xy'], ['points', 'Points', null, 3, 'int'], ['thickness', 'Thickness', 'z']],
+    link(p) { p.inner = Math.min(p.inner, p.outer - 0.2); p.points = Math.min(64, Math.max(3, Math.round(p.points))); },
+    make: (p) => new THREE.ExtrudeGeometry(starShape(p.outer / 2, p.inner / 2, p.points), { depth: p.thickness, bevelEnabled: false }),
+  },
 };
 
-export function makeShape(kind) {
-  return tidy(SHAPES[kind].make());
+// params are remembered on the geometry, so undo and duplicate carry them along
+export function makeShape(kind, params) {
+  const p = { ...SHAPES[kind].defaults, ...(params || {}) };
+  const g = tidy(SHAPES[kind].make(p));
+  g.userData.params = { kind, ...p };
+  return g;
 }
 
 let fontCache = null;
