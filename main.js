@@ -424,9 +424,16 @@ function studioConfPath() {
   return path.join(app.getPath('appData'), 'BambuStudio', 'BambuStudio.conf');
 }
 ipcMain.handle('printer:import-studio', async () => {
-  let conf;
-  try { conf = JSON.parse(fs.readFileSync(studioConfPath(), 'utf8')); }
+  let text;
+  try { text = fs.readFileSync(studioConfPath(), 'utf8'); }
   catch { return { ok: false, reason: 'Bambu Studio\'s settings were not found on this computer.' }; }
+  // Bambu Studio appends "# MD5 checksum …" after the JSON, so take just the JSON object
+  let conf = null;
+  const cleaned = text.replace(/^﻿/, '').split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n');
+  for (const candidate of [cleaned, text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)]) {
+    try { conf = JSON.parse(candidate); break; } catch {}
+  }
+  if (!conf) return { ok: false, reason: 'Bambu Studio\'s settings file could not be read. Type the printer details here instead.' };
   const codes = { ...(conf.access_code || {}), ...(conf.user_access_code || {}) };
   const serials = Object.keys(codes).filter((k) => typeof codes[k] === 'string' && codes[k].trim());
   if (!serials.length) return { ok: false, reason: 'Bambu Studio has no saved access code for a printer. Connect to the printer once in Bambu Studio (Device tab), or type the details here.' };

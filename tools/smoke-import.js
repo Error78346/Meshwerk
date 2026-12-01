@@ -6,7 +6,8 @@ const outDir = process.argv[process.argv.length - 1];
 fs.mkdirSync(outDir, { recursive: true });
 const FAKE_CODE = 'TEST1234';
 const fakeConf = path.join(outDir, 'FakeBambuStudio.conf');
-fs.writeFileSync(fakeConf, JSON.stringify({ app: { version: 'x' }, user_access_code: { '01P00ATESTSERIAL': FAKE_CODE, '01S00AOTHER': 'OTHER999' }, user_last_selected_machine: '01P00ATESTSERIAL' }));
+// like the real file: pretty-printed JSON followed by Bambu Studio's checksum line
+fs.writeFileSync(fakeConf, JSON.stringify({ app: { version: 'x' }, user_access_code: { '01P00ATESTSERIAL': FAKE_CODE, '01S00AOTHER': 'OTHER999' }, user_last_selected_machine: '01P00ATESTSERIAL' }, null, 4) + '\n# MD5 checksum 0123456789ABCDEF0123456789ABCDEF\n');
 process.env.MESHWERK_TEST = '1';
 process.env.MESHWERK_USERDATA = path.join(outDir, 'userdata');
 process.env.MESHWERK_STUDIO_CONF = fakeConf;

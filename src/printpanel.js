@@ -358,7 +358,7 @@ export async function openPrinterSetup() {
   card.innerHTML = `
     <div class="sheet-head"><h2>Printer</h2><button class="sheet-x" title="Close (Esc)">×</button></div>
     <div class="pp-setup">
-      <p class="pp-note">Meshwerk talks to your P1S over your home network. On the printer: <b>Settings › Network</b> (or <b>LAN Only</b> on the WLAN page): turn on <b>LAN Only mode</b> and <b>Developer mode</b>, then read the <b>Access Code</b> shown there. The code is stored encrypted on this PC.</p>
+      <p class="pp-note">The Print page watches your P1S over your home network: progress, temperatures, fans, camera and AMS. It needs the printer's IP address, serial number and access code (printer screen: <b>Settings › WLAN</b> for the IP and access code, <b>Settings › Device</b> for the serial). The code is stored encrypted on this PC. Printing itself goes through Bambu Connect and doesn't need this; Developer mode is only needed to pause, stop or start prints directly from Meshwerk.</p>
       <div class="row" style="justify-content:flex-start;margin-top:0"><button class="btn primary" id="psImport">Import from Bambu Studio</button><button class="btn" id="psFind">Find printers on my network</button></div>
       <div id="psFound" class="pp-note"></div>
       <label>Name<input id="psName" value="${esc(c.name || 'P1S')}"></label>
