@@ -237,3 +237,45 @@ body.plat-darwin #titlebar { padding-left: 76px; padding-right: 8px; }
 .shape-btn svg { width: 22px; height: 22px; }
 .shape-btn:hover { border-color: var(--accent); }
 .shape-btn.on { background: var(--accent); border-color: var(--accent-lo); color: #fff; }
+
+/* ---------- Print tab panel (src/printpanel.js) ---------- */
+#printpanel { position: absolute; top: 0; right: 0; bottom: 0; width: 320px; overflow-y: auto; background: rgba(30,30,30,.96); border-left: 1px solid #111; padding: 10px 12px 18px; z-index: 6; box-shadow: -6px 0 20px #0006; }
+#printpanel::-webkit-scrollbar { width: 8px; } #printpanel::-webkit-scrollbar-thumb { background: #444; border-radius: 4px; }
+.pp-sec { border-bottom: 1px solid #333; padding: 8px 0; }
+.pp-sec summary { cursor: pointer; font-weight: 600; font-size: 13px; padding: 2px 0 6px; list-style: none; display: flex; align-items: center; gap: 8px; }
+.pp-sec summary::before { content: ""; width: 4px; height: 14px; background: var(--accent-hi); border-radius: 2px; }
+.pp-sec label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #cfcfcf; font-size: 12px; margin: 5px 0; }
+.pp-sec label.chk { justify-content: flex-start; }
+.pp-sec select, .pp-sec input[type=number], .pp-setup input { background: #151515; color: #fff; border: 1px solid #4a4a4a; border-radius: 3px; padding: 4px 6px; font: inherit; }
+.pp-sec select { max-width: 170px; }
+.pp-sec input[type=number] { width: 80px; }
+.pp-sec input[type=range] { width: 150px; accent-color: var(--accent); }
+.pp-sec input[type=checkbox] { accent-color: var(--accent); }
+.pp-slots { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.pp-slot { display: flex; align-items: center; gap: 5px; }
+.pp-slot .pp-n { width: 14px; color: var(--muted); font-size: 11px; }
+.pp-slot .pp-col { width: 28px; height: 26px; padding: 1px; border: 1px solid #4a4a4a; border-radius: 3px; background: #151515; }
+.pp-slot .pp-ft { flex: 1; min-width: 0; }
+.pp-slot .pp-nt, .pp-slot .pp-bt { width: 50px !important; }
+.pp-slot .pp-sw { width: 22px; height: 22px; border-radius: 3px; box-shadow: 0 0 0 1px #0008 inset; }
+.pp-slot .pp-type { flex: 1; font-size: 12px; }
+.pp-assign { font-size: 11px; padding: 3px 5px; border-radius: 3px; background: #2f2f2f; border: 1px solid #444; }
+.pp-assign:hover { border-color: var(--accent); }
+.pp-full { width: 100%; margin-top: 8px; }
+.pp-note { color: var(--muted); font-size: 11.5px; line-height: 1.4; margin: 6px 0; }
+.pp-warn { color: #f5c26b; font-size: 12px; margin: 6px 0; }
+.pp-printer { display: flex; align-items: center; gap: 8px; }
+.pp-dot { width: 9px; height: 9px; border-radius: 50%; background: #666; }
+.pp-dot.on { background: var(--accent-hi); box-shadow: 0 0 6px var(--accent-glow); }
+.pp-state { margin-left: auto; color: #cfcfcf; font-size: 12px; text-align: right; }
+.pp-temps { color: var(--muted); font-size: 11.5px; margin-top: 5px; }
+.pp-ams { display: flex; gap: 5px; margin-top: 6px; }
+.pp-tray { width: 22px; height: 22px; border-radius: 4px; border: 1px solid #555; display: grid; place-items: center; font-size: 11px; color: #777; }
+.pp-thumb { width: 100%; border-radius: 6px; background: #1a1a1a; margin-bottom: 6px; }
+.pp-time { font-size: 15px; font-weight: 600; }
+.pp-fil { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 5px; font-size: 12px; color: #ccc; }
+.pp-fil i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; box-shadow: 0 0 0 1px #0008 inset; }
+.pp-setup label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 12px; margin: 10px 0 0; }
+.pp-setup .row { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+
+body.pp-open #toasts { right: 566px; }

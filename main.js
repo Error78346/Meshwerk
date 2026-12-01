@@ -12,8 +12,9 @@ app.setAppUserModelId('com.meshwerk.app');
 app.commandLine.appendSwitch('ignore-gpu-blocklist');
 app.commandLine.appendSwitch('force_high_performance_gpu'); // use the dedicated GPU on laptops / hybrid systems
 app.commandLine.appendSwitch('enable-gpu-rasterization');
-app.commandLine.appendSwitch('enable-zero-copy');
-app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
+// (no zero-copy / occlusion tweaks: on some drivers they leave windows blank after sleep)
+// test runs can use their own profile so they never touch the user's running Meshwerk
+if (process.env.MESHWERK_TEST === '1' && process.env.MESHWERK_USERDATA) app.setPath('userData', process.env.MESHWERK_USERDATA);
 
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 let settings = {};
@@ -104,6 +105,9 @@ function createWindow(openPath = null) {
   const showTimer = setTimeout(() => { if (!win.isDestroyed() && !win.isVisible()) reveal(); }, 2500);
   win.once('show', () => clearTimeout(showTimer));
   win.removeMenu();
+  // never leave a blank window: reload if the page crashes or fails to load
+  win.webContents.on('render-process-gone', (_e, d) => { if (d.reason !== 'clean-exit' && !win.isDestroyed()) setTimeout(() => win.reload(), 300); });
+  win.webContents.on('did-fail-load', (_e, code, _desc, _url, isMain) => { if (isMain && code !== -3 && !win.isDestroyed()) setTimeout(() => win.reload(), 500); });
   win.loadFile(path.join(__dirname, 'dist', 'index.html'));
   win.once('ready-to-show', () => {
     reveal();
@@ -330,3 +334,90 @@ ipcMain.handle('bambu:open', async (e, filePath) => {
 
 ipcMain.handle('bambu:locate', async (e) => (await pickBambu(winOf(e))) || settings.bambuPath || findBambu());
 ipcMain.handle('bambu:path', () => findBambu());
+
+// ---------- Print: slicing with Bambu Studio's CLI + sending to the printer over the LAN ----------
+// (loaded on first use; code lives in src/print, bundled to dist/print.js)
+const { safeStorage } = require('electron');
+let printLib = null;
+const print = () => (printLib ||= require('./dist/print.js'));
+const lastSlice = new Map(); // window -> { path, name }
+let printer = null;
+
+function printerConfig() {
+  const c = settings.printer || {};
+  let accessCode = '';
+  try { if (c.code) accessCode = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(Buffer.from(c.code, 'base64')) : Buffer.from(c.code, 'base64').toString(); } catch {}
+  return { ip: c.ip || '', serial: c.serial || '', name: c.name || '', accessCode };
+}
+function broadcast(channel, data) { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send(channel, data); }
+function connectPrinter() {
+  if (printer) { printer.close(); printer = null; }
+  const c = printerConfig();
+  if (!c.ip || !c.serial || !c.accessCode) { broadcast('printer:state', { connected: false, state: 'NOT SET UP' }); return; }
+  printer = new (print().Printer)(c, (s) => broadcast('printer:state', s));
+  printer.connect();
+}
+
+ipcMain.handle('print:info', () => {
+  const p = print();
+  const c = printerConfig();
+  return { defaults: p.DEFAULTS, filamentTypes: p.FILAMENT_TYPES, layers: p.PROCESS_BY_LAYER.map((x) => x[0]), bambu: !!findBambu(),
+    printer: { ip: c.ip, serial: c.serial, name: c.name, hasCode: !!c.accessCode } };
+});
+ipcMain.handle('print:slice', async (e, { bytes, project, settings: s, filaments, name }) => {
+  const w = winOf(e);
+  const prev = lastSlice.get(w);
+  if (prev) { try { fs.rmSync(prev.dir, { recursive: true, force: true }); } catch {} }
+  const r = await print().slice({ bambuExe: findBambu(), input: bytes, project, settings: s, filaments });
+  lastSlice.set(w, { path: r.path, dir: r.dir, name: (name || 'Meshwerk').replace(/[^\w\- .]+/g, '_').slice(0, 60) });
+  w.once('closed', () => { try { fs.rmSync(r.dir, { recursive: true, force: true }); } catch {} });
+  return { seconds: r.seconds, grams: r.grams, filaments: r.filaments, supportUsed: r.supportUsed, outside: r.outside, thumbnail: r.thumbnail };
+});
+ipcMain.handle('print:save-gcode', async (e) => {
+  const s = lastSlice.get(winOf(e));
+  if (!s) return null;
+  const r = await dialog.showSaveDialog(winOf(e), { defaultPath: path.join(objectsDir(), s.name + '.gcode.3mf'), filters: [{ name: 'Sliced 3MF', extensions: ['3mf'] }] });
+  if (r.canceled || !r.filePath) return null;
+  fs.copyFileSync(s.path, r.filePath);
+  return r.filePath;
+});
+ipcMain.handle('printer:discover', () => print().discover(6000));
+ipcMain.handle('printer:save', (_e, { ip, serial, name, accessCode }) => {
+  const c = { ...(settings.printer || {}), ip: (ip || '').trim(), serial: (serial || '').trim(), name: name || '' };
+  if (accessCode) c.code = safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(accessCode.trim()).toString('base64') : Buffer.from(accessCode.trim()).toString('base64');
+  settings.printer = c; saveSettings();
+  connectPrinter();
+  return true;
+});
+ipcMain.handle('printer:connect', () => { connectPrinter(); return true; });
+ipcMain.handle('print:send', async (e, opts) => {
+  const w = winOf(e);
+  const s = lastSlice.get(w);
+  if (!s) throw new Error('Slice first.');
+  if (!printer || !printer.state.connected) throw new Error('The printer is not connected.');
+  const remote = `${s.name}.gcode.3mf`;
+  await printer.upload(s.path, remote, (p) => { if (!w.isDestroyed()) w.webContents.send('print:upload', p); });
+  printer.start(remote, opts || {});
+  return remote;
+});
+ipcMain.handle('print:control', (_e, cmd) => { if (!printer) throw new Error('The printer is not connected.'); printer.control(cmd); return true; });
+app.whenReady().then(() => { if ((settings.printer || {}).ip) setTimeout(connectPrinter, 1500); });
+
+// ---------- recovering after sleep / graphics resets ----------
+function repaintAll() {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (w.isDestroyed()) continue;
+    w.webContents.invalidate();
+    // a page that no longer answers gets reloaded
+    let answered = false;
+    w.webContents.executeJavaScript('1').then(() => { answered = true; }).catch(() => {});
+    setTimeout(() => { if (!answered && !w.isDestroyed()) w.reload(); }, 3000);
+  }
+}
+app.whenReady().then(() => {
+  const { powerMonitor } = require('electron');
+  powerMonitor.on('resume', () => setTimeout(repaintAll, 1500));
+  powerMonitor.on('unlock-screen', () => setTimeout(repaintAll, 800));
+});
+app.on('child-process-gone', (_e, d) => { if (d.type === 'GPU') setTimeout(repaintAll, 1000); });
+app.on('before-quit', () => { if (printer) printer.close(); });

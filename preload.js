@@ -28,4 +28,15 @@ contextBridge.exposeInMainWorld('forge', {
   checkUpdates: () => ipcRenderer.invoke('update:check'),
   onUpdateProgress: (cb) => ipcRenderer.on('update:progress', (_e, label, p) => cb(label, p)),
   onUpdateBeforeQuit: (cb) => ipcRenderer.on('update:before-quit', async () => ipcRenderer.send('update:ready-to-quit', await cb())),
+  // Print: slicing + printer on the LAN
+  printInfo: () => ipcRenderer.invoke('print:info'),
+  slice: (job) => ipcRenderer.invoke('print:slice', job),
+  saveGcode: () => ipcRenderer.invoke('print:save-gcode'),
+  discoverPrinters: () => ipcRenderer.invoke('printer:discover'),
+  savePrinter: (cfg) => ipcRenderer.invoke('printer:save', cfg),
+  connectPrinter: () => ipcRenderer.invoke('printer:connect'),
+  sendPrint: (opts) => ipcRenderer.invoke('print:send', opts),
+  printControl: (cmd) => ipcRenderer.invoke('print:control', cmd),
+  onPrinterState: (cb) => ipcRenderer.on('printer:state', (_e, s) => cb(s)),
+  onUploadProgress: (cb) => ipcRenderer.on('print:upload', (_e, p) => cb(p)),
 });

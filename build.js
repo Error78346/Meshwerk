@@ -19,6 +19,8 @@ const common = {
 Promise.all([
   esbuild.build({ ...common, entryPoints: ['src/app.js'], outfile: 'dist/app.js' }),
   esbuild.build({ ...common, format: 'iife', entryPoints: ['src/worker.js'], outfile: 'dist/worker.js' }),
+  // main-process print backend (slicing, printer LAN link): Node, CommonJS, libraries bundled in
+  esbuild.build({ ...common, platform: 'node', format: 'cjs', target: 'node22', external: ['electron'], entryPoints: ['src/print/index.js'], outfile: 'dist/print.js' }),
 ]).then(() => {
   for (const f of ['index.html', 'styles.css', 'icon.svg']) {
     fs.copyFileSync(path.join(__dirname, 'src', f), path.join(dist, f));

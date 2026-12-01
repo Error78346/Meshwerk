@@ -11,6 +11,7 @@ import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
 import { unzipSync } from 'fflate';
 import { initShapeParams, openShapeSettings, hasParams } from './shapeparams.js';
+import { initPrintPanel, showPrintPanel, slice as slicePrint, printNow, saveSliced, control as printControl, openPrinterSetup, printerStatus, hasSlice } from './printpanel.js';
 
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
@@ -478,6 +479,7 @@ function undo() { if (!undoStack.length || state.busy) return; redoStack.push(sn
 function redo() { if (!redoStack.length || state.busy) return; undoStack.push(snapshot()); restore(redoStack.pop()); }
 
 function markDirty() {
+  state.version = (state.version || 0) + 1; // lets the Print tab tell when a slice is out of date
   state.dirty = true; state.pristineCopy = false;
   api.setDirty(true); updateTitle();
 }
@@ -1582,6 +1584,22 @@ const TABS = {
       };
     }),
   ],
+  print: () => {
+    const ps = printerStatus();
+    const busyPrint = ps.state === 'RUNNING' || ps.state === 'PAUSE' || ps.state === 'PREPARE';
+    return [
+      btn(ICONS.slice, 'Slice', () => slicePrint()),
+      btn(ICONS.printer, hasSlice() ? 'Print' : 'Slice & print', () => printNow(), false, busyPrint),
+      btn(ICONS.save, 'Save sliced file', () => saveSliced()),
+      sep(),
+      ...(busyPrint ? [
+        ps.state === 'PAUSE' ? btn(ICONS.play, 'Resume', () => printControl('resume')) : btn(ICONS.pause, 'Pause', () => printControl('pause')),
+        btn(ICONS.stop, 'Stop', () => printControl('stop')),
+        sep(),
+      ] : []),
+      btn(ICONS.wifi, ps.connected ? 'Printer' : 'Set up printer', () => openPrinterSetup(), ps.connected),
+    ];
+  },
   help: () => [
     btn(ICONS.keys, 'Shortcuts', showShortcuts),
     btn(ICONS.printer, 'Bambu path', locateBambu),
@@ -1915,3 +1933,17 @@ viewport.addEventListener('dblclick', (ev) => {
   if (hit && hasParams(hit.object)) { setSelection([hit.object]); openShapeSettings(); }
 });
 Object.assign(window.__forge, { openShapeSettings, hasParams });
+
+// keep the 3D view alive if the graphics driver resets (e.g. after sleep)
+renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); });
+renderer.domElement.addEventListener('webglcontextrestored', () => { resize(); requestRender(); });
+
+// Print tab: settings, slicing and sending to the printer (src/printpanel.js)
+const settingsCache = {};
+api.getSettings().then((s) => Object.assign(settingsCache, s));
+initPrintPanel({
+  api, state, toast, busy, setBusy, ask, build3mf, buildBambu, markDirty, refreshAll, setColor, pushUndo, inlaysOf, settingsCache,
+  refreshRibbon: () => { if (currentTab === 'print') buildRibbon(); },
+});
+document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => showPrintPanel(currentTab === 'print')));
+Object.assign(window.__forge, { slicePrint, printNow, saveSliced, openPrinterSetup });

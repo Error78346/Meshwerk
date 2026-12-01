@@ -609,3 +609,119 @@ function writeModelSettings(pkg, planned, rebuilt, removed, size) {
   if (copies.length) cfg = cfg.replace(/[ \t]*<\/assemble>/, (m) => copies.join('') + m);
   return cfg;
 }
+
+// ---------- changing print settings ----------
+// Only ever called for settings the user changes on purpose. project_settings.config is
+// edited as text: the values asked for are replaced and every other byte stays.
+
+export function readProjectSettings(bytes) {
+  const file = unzipSync(bytes, { filter: (f) => f.name === PROJECT })[PROJECT];
+  return file ? JSON.parse(strFromU8(file)) : null;
+}
+
+// where each top-level value of a JSON object sits in the text
+function jsonSpans(text) {
+  const spans = new Map();
+  const skip = (i) => { while (' \t\r\n,:'.includes(text[i])) i++; return i; };
+  const stringEnd = (i) => { for (i++; text[i] !== '"'; i++) if (text[i] === '\\') i++; return i + 1; };
+  const valueEnd = (i) => {
+    if (text[i] === '"') return stringEnd(i);
+    if (text[i] === '[' || text[i] === '{') {
+      let depth = 0;
+      for (; i < text.length; i++) {
+        if (text[i] === '"') i = stringEnd(i) - 1;
+        else if (text[i] === '[' || text[i] === '{') depth++;
+        else if ((text[i] === ']' || text[i] === '}') && --depth === 0) return i + 1;
+      }
+      return i;
+    }
+    while (i < text.length && !',}\r\n'.includes(text[i])) i++;
+    return i;
+  };
+  let i = skip(text.indexOf('{') + 1);
+  while (i < text.length && text[i] === '"') {
+    const k = stringEnd(i);
+    const start = skip(k), end = valueEnd(start);
+    spans.set(JSON.parse(text.slice(i, k)), { start, end });
+    i = skip(end);
+  }
+  return spans;
+}
+
+function setJsonValues(text, patch) {
+  const nl = text.includes('\r\n') ? '\r\n' : '\n';
+  const indent = (text.match(/\n([ \t]+)"/) || [, '    '])[1];
+  const format = (v) => (Array.isArray(v) && v.length
+    ? `[${nl}${v.map((x) => indent + indent + JSON.stringify(x)).join(',' + nl)}${nl}${indent}]`
+    : JSON.stringify(v));
+  const current = JSON.parse(text);
+  const spans = jsonSpans(text);
+  const edits = [], missing = [];
+  for (const [key, value] of Object.entries(patch)) {
+    if (JSON.stringify(current[key]) === JSON.stringify(value)) continue;
+    const span = spans.get(key);
+    if (span) edits.push({ ...span, text: format(value) });
+    else missing.push(`${indent}${JSON.stringify(key)}: ${format(value)}`);
+  }
+  edits.sort((a, b) => b.start - a.start);
+  for (const e of edits) text = text.slice(0, e.start) + e.text + text.slice(e.end);
+  if (missing.length) {
+    const close = text.lastIndexOf('}');
+    const head = text.slice(0, close).replace(/\s*$/, '');
+    text = head + (head.endsWith('{') ? '' : ',') + nl + missing.join(',' + nl) + nl + text.slice(close);
+  }
+  return text;
+}
+
+// Bambu Studio lists, per preset, the keys that differ from the installed system preset
+// ([process, filament 1..n, printer]); a change that is not listed there can be replaced by
+// the preset's value when the project is opened.
+const FILAMENT_KEY = /^(filament_|nozzle_temperature|.*_plate_temp)/;
+function differences(current, patch) {
+  const slots = Math.max(1, (patch.filament_colour || current.filament_colour || []).length);
+  const old = current.different_settings_to_system || [];
+  const lists = Array.from({ length: slots + 2 }, (_x, i) => new Set((old[i] || '').split(';').filter(Boolean)));
+  // switching to another preset starts that preset's list afresh
+  const switched = (key, i) => key in patch && JSON.stringify([].concat(patch[key])[i]) !== JSON.stringify([].concat(current[key] ?? [])[i]);
+  if (switched('print_settings_id', 0)) lists[0].clear();
+  const fresh = new Set();
+  for (let i = 0; i < slots; i++) if (switched('filament_settings_id', i)) { lists[i + 1].clear(); fresh.add(i); }
+  for (const [key, value] of Object.entries(patch)) {
+    if (/_settings_id$|^different_settings_to_system$|^curr_bed_type$|^filament_colour$/.test(key)) continue;
+    if (JSON.stringify(current[key]) === JSON.stringify(value)) continue;
+    if (FILAMENT_KEY.test(key)) {
+      for (let i = 0; i < slots; i++) {
+        if (!fresh.has(i) && JSON.stringify([].concat(value)[i]) !== JSON.stringify([].concat(current[key] ?? [])[i])) lists[i + 1].add(key);
+      }
+    } else if (!switched('print_settings_id', 0)) lists[0].add(key);
+  }
+  const next = lists.map((set) => [...set].sort().join(';'));
+  const unchanged = next.every((x, i) => x === (old[i] || '')) && (old.length === next.length || next.every((x) => !x));
+  return unchanged ? null : next;
+}
+
+/**
+ * patch: { key: value } with values as Bambu stores them (a string, or one string per filament).
+ * Returns the project with those settings changed. different_settings_to_system is kept up to
+ * date unless the patch sets it itself.
+ */
+export function patchProjectSettings(bytes, patch) {
+  const files = unzipSync(bytes);
+  if (!files[PROJECT]) throw new Error('This file has no Bambu print settings');
+  const text = strFromU8(files[PROJECT]);
+  const current = JSON.parse(text);
+  const all = { ...patch };
+  if (!('different_settings_to_system' in patch)) {
+    const diff = differences(current, patch);
+    if (diff) all.different_settings_to_system = diff;
+  }
+  const next = setJsonValues(text, all);
+  if (next === text) return bytes;
+  files[PROJECT] = strToU8(next);
+  const zip = {};
+  for (const [path, data] of Object.entries(files)) {
+    if (/^Metadata\/plate_\d+\.gcode(\.md5)?$/.test(path)) continue; // sliced with the old settings
+    zip[path] = [data, { level: /\.(png|jpe?g|webp)$/i.test(path) ? 0 : 6 }];
+  }
+  return zipSync(zip);
+}
