@@ -84,6 +84,8 @@ Root: HKA; Subkey: "Software\Classes\Meshwerk.Model\DefaultIcon"; ValueType: str
 Root: HKA; Subkey: "Software\Classes\Meshwerk.Model\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: openwith
 
 [Run]
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; runasoriginaluser: start Meshwerk as the signed-in user, not as admin (setup itself runs elevated
+; for an all-users install, and an elevated Meshwerk can't start its page process: blank window)
+Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 ; after a silent update from inside the app, start it again
-Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent
+Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: WizardSilent

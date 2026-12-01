@@ -64,6 +64,13 @@ function objectsDir() {
 // steal, so they never interrupt the user. Hiding/minimizing instead would throttle rendering.
 const TEST = process.env.MESHWERK_TEST === '1';
 
+// Started as admin (e.g. "Run as administrator")? Chromium's page sandbox can't start in an elevated
+// process on Windows and the window stays blank, so run pages unsandboxed then (contextIsolation stays on).
+// (checked in parallel with Electron starting up, so it costs no launch time)
+let ELEVATED = false;
+const elevatedCheck = process.platform !== 'win32' ? Promise.resolve(false)
+  : new Promise((res) => require('child_process').execFile('fltmc', { windowsHide: true }, (err) => res(!err))).then((v) => (ELEVATED = v));
+
 function createWindow(openPath = null) {
   // cascade new windows from the focused one, keeping them on screen
   const opts = TEST ? { x: -20000, y: -20000, width: 1400, height: 900, skipTaskbar: true, enableLargerThanScreen: true } : { width: 1400, height: 900 };
@@ -92,7 +99,7 @@ function createWindow(openPath = null) {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true,
+      sandbox: !ELEVATED,
       spellcheck: false,
       backgroundThrottling: !TEST,
       v8CacheOptions: 'bypassHeatCheck', // cache compiled JS from the first run on
@@ -147,8 +154,9 @@ if (!app.requestSingleInstanceLock()) {
     for (const f of files) createWindow(f);
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     loadSettings();
+    await elevatedCheck;
     const files = filesFromArgv(process.argv);
     if (!files.length) createWindow();
     for (const f of files) createWindow(f);
