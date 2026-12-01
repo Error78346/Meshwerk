@@ -64,8 +64,9 @@ function objectsDir() {
 // steal, so they never interrupt the user. Hiding/minimizing instead would throttle rendering.
 const TEST = process.env.MESHWERK_TEST === '1';
 
-// Started as admin (e.g. "Run as administrator")? Chromium's page sandbox can't start in an elevated
-// process on Windows and the window stays blank, so run pages unsandboxed then (contextIsolation stays on).
+// Started as admin (e.g. "Run as administrator")? The page sandbox can't start in an elevated process
+// on Windows (blank window). We never turn the sandbox off; instead Meshwerk reopens itself as the
+// normal user (via explorer.exe, which starts programs unelevated) and this copy quits.
 // (checked in parallel with Electron starting up, so it costs no launch time)
 let ELEVATED = false;
 const elevatedCheck = process.platform !== 'win32' ? Promise.resolve(false)
@@ -99,7 +100,7 @@ function createWindow(openPath = null) {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: !ELEVATED,
+      sandbox: true,
       spellcheck: false,
       backgroundThrottling: !TEST,
       v8CacheOptions: 'bypassHeatCheck', // cache compiled JS from the first run on
@@ -156,7 +157,21 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     loadSettings();
-    await elevatedCheck;
+    if (await elevatedCheck) {
+      // reopen unelevated (keeps the sandbox), then quit this admin copy
+      app.releaseSingleInstanceLock();
+      // guard against a loop when everything runs as admin (UAC switched off): only retry once a minute
+      const marker = path.join(app.getPath('temp'), 'meshwerk-unelevate');
+      let recent = false;
+      try { recent = Date.now() - fs.statSync(marker).mtimeMs < 60000; } catch {}
+      if (!recent) {
+        try { fs.writeFileSync(marker, String(Date.now())); spawn('explorer.exe', [process.execPath], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); }
+        catch { recent = true; }
+      }
+      if (recent) dialog.showErrorBox('Meshwerk', 'Meshwerk can\'t run as administrator. Please open it normally (not with "Run as administrator").');
+      app.exit(0);
+      return;
+    }
     const files = filesFromArgv(process.argv);
     if (!files.length) createWindow();
     for (const f of files) createWindow(f);
