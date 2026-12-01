@@ -35,7 +35,7 @@ try {
 
 // 3. commit + push
 run('git add -A');
-execFileSync('git', ['commit', '-q', '-m', `Release v${next}\n\n${notes}\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`], { cwd: root, stdio: 'inherit' });
+execFileSync('git', ['commit', '-q', '-m', `Release v${next}\n\n${notes}`], { cwd: root, stdio: 'inherit' });
 run('git push -q');
 
 // 4. GitHub release with the installer attached
