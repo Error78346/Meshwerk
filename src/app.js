@@ -6,7 +6,8 @@ import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, MeshBVH } from 'three-mesh-bvh';
 import { ICONS } from './icons.js';
-import { SHAPES, makeShape, loadFont, makeText } from './shapes.js';
+import { SHAPES, makeShape, loadFont, makeText, getFont } from './shapes.js';
+import { fontPicker, lastFont } from './fontpicker.js';
 import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
 import { unzipSync } from 'fflate';
@@ -978,19 +979,22 @@ async function openText() {
   setTool('text');
   panel.innerHTML = `<h3>3D Text</h3>
     <label>Text</label><input id="txT" type="text" value="Meshwerk" spellcheck="false">
+    <div id="txFont"></div>
     <label>Height (mm)</label><input id="txS" type="number" value="12" min="1" step="1">
     <label>Thickness (mm)</label><input id="txD" type="number" value="4" min="0.4" step="0.5">
     <div class="row"><button class="btn" id="txC">Cancel</button><button class="btn primary" id="txGo">Add text</button></div>`;
   $('#txT').focus(); $('#txT').select();
   $('#txC').onclick = () => setTool(null);
+  const picker = fontPicker($('#txFont'), api, { initial: await lastFont(api), text: $('#txT').value });
+  $('#txT').addEventListener('input', () => picker.setText($('#txT').value));
   const go = async () => {
     const text = $('#txT').value.trim(); if (!text) return;
     const size = +$('#txS').value || 12, depth = +$('#txD').value || 4;
+    const fontFile = picker.file();
     setTool(null);
     await busy('Shaping text', async () => {
-      const bytes = await api.loadFont();
-      if (!bytes) { toast('No system font found', true); return; }
-      const font = await loadFont(bytes);
+      let font;
+      try { font = await getFont(api, fontFile); } catch (e) { toast(e.message, true); return; }
       const g = makeText(font, text, size * 1.35, depth);
       if (!g) { toast('Nothing to add', true); return; }
       pushUndo();

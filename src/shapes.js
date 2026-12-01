@@ -116,12 +116,39 @@ export function makeShape(kind, params) {
   return g;
 }
 
-let fontCache = null;
-export async function loadFont(bytes) {
-  if (fontCache) return fontCache;
+// parsed fonts, one per font file (key = file path, '' = the default font)
+const fontCache = new Map();
+export async function loadFont(bytes, key = '') {
+  if (fontCache.has(key)) return fontCache.get(key);
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  fontCache = opentype.parse(u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength));
-  return fontCache;
+  const font = opentype.parse(u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength));
+  fontCache.set(key, font);
+  return font;
+}
+export const hasFont = (key = '') => fontCache.has(key);
+export const cachedFont = (key = '') => fontCache.get(key);
+
+// fetch + parse a font by file ('' = default), via the main process
+export async function getFont(api, file = '') {
+  if (fontCache.has(file)) return fontCache.get(file);
+  const bytes = await api.loadFont(file || null);
+  if (!bytes) throw new Error('That font could not be loaded');
+  return loadFont(bytes, file);
+}
+
+// small 2D preview of text in a font, drawn from the real glyph outlines
+export function drawFontPreview(canvas, font, text) {
+  const g = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  g.clearRect(0, 0, W, H);
+  if (!font || !text.trim()) return;
+  let size = H * 0.7;
+  const width = font.getAdvanceWidth(text, size);
+  if (width > W * 0.94) size *= (W * 0.94) / width;
+  const x = (W - font.getAdvanceWidth(text, size)) / 2;
+  const p = font.getPath(text, x, H / 2 + size * 0.33, size);
+  p.fill = '#e9efe9';
+  p.draw(g);
 }
 
 export function makeText(font, text, size = 12, depth = 4) {

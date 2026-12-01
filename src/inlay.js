@@ -2,7 +2,8 @@
 // The host gets the shape subtracted (CSG on a worker); the inlay stays as a child mesh of the host
 // (mesh.userData.inlay = { extruder, color }) so it moves with it and exports as a separate part.
 import * as THREE from 'three';
-import { loadFont, makeCurvedText, DETAIL_SHAPES, makeDetail } from './shapes.js';
+import { getFont, makeCurvedText, DETAIL_SHAPES, makeDetail } from './shapes.js';
+import { fontPicker, lastFont } from './fontpicker.js';
 import { rasterize, coverage } from './addpanel.js';
 import { unzipSync } from 'fflate';
 
@@ -39,10 +40,8 @@ function firstLayerHeight() {
 }
 
 // ---------- geometry for the inlay shape (flat, z from 0 to depth, centred on XY) ----------
-async function textGeometry(text, height, depth, bend) {
-  const bytes = await ctx.api.loadFont();
-  if (!bytes) throw new Error('No system font found');
-  const font = await loadFont(bytes);
+async function textGeometry(text, height, depth, bend, fontFile = '') {
+  const font = await getFont(ctx.api, fontFile);
   const g = makeCurvedText(font, text, height * 1.35, depth, bend);
   if (!g) throw new Error('Nothing to add');
   return g;
@@ -130,6 +129,7 @@ export function openInlay() {
   panel.innerHTML = `<h3>Bottom inlay</h3>
     <div class="seg" id="inMode"><button data-m="text" class="on">Text</button><button data-m="shape">Shape</button><button data-m="image">Logo</button></div>
     <div id="inText"><label>Text</label><input id="inT" type="text" value="${o.text}" spellcheck="false">
+      <div id="inFont"></div>
       <label>Letter height (mm)</label><input id="inH" type="number" min="1" step="0.5" value="${o.height}">
       <label>Curve <b id="inBv">straight</b></label><input id="inB" type="range" min="-300" max="300" step="5" value="0"></div>
     <div id="inShape" class="hidden"><div class="shape-grid">${Object.entries(DETAIL_SHAPES).map(([k, s]) => `<button class="shape-btn${k === o.shape ? ' on' : ''}" data-s="${k}" title="${s.label}">${SHAPE_ICONS[k] || s.label}</button>`).join('')}</div>
@@ -181,7 +181,7 @@ export function openInlay() {
     const my = ++token;
     try {
       let g;
-      if (o.mode === 'text') { if (!o.text.trim()) { base = null; place(); return; } g = await textGeometry(o.text, o.height, o.depth, o.bend); }
+      if (o.mode === 'text') { if (!o.text.trim()) { base = null; place(); return; } g = await textGeometry(o.text, o.height, o.depth, o.bend, o.font); }
       else if (o.mode === 'shape') g = makeDetail(o.shape, o.size, o.depth);
       else { if (!raster) { base = null; place(); return; } g = await imageGeometry(raster, o, o.size, o.depth); }
       if (my !== token) return;
@@ -211,7 +211,15 @@ export function openInlay() {
     $('#inDepthNote').textContent = n === 1 ? `${mm(layer)} mm: one layer, so only one filament swap` : `${mm(o.depth)} mm: ${n} layers, so ${n} filament swaps`;
     rebuild();
   });
-  $('#inT').oninput = (e) => { o.text = e.target.value; later(); };
+  $('#inT').oninput = (e) => { o.text = e.target.value; if (picker) picker.setText(o.text); later(); };
+  // font: remembered from last time
+  let picker = null;
+  o.font = '';
+  lastFont(ctx.api).then((f) => {
+    o.font = f;
+    picker = fontPicker($('#inFont'), ctx.api, { initial: f, text: o.text, onChange: (file) => { o.font = file; rebuild(); } });
+    if (f) rebuild();
+  });
   $('#inB').oninput = (e) => { o.bend = +e.target.value; $('#inBv').textContent = o.bend === 0 ? 'straight' : o.bend > 0 ? `arch ${o.bend}°` : `smile ${-o.bend}°`; later(); };
   for (const [id, key] of [['#inH', 'height'], ['#inS', 'size'], ['#inSS', 'size']]) {
     $(id).onchange = (e) => { const v = parseFloat(e.target.value); if (v > 0) { o[key] = v; rebuild(); } };

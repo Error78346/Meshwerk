@@ -248,7 +248,53 @@ ipcMain.handle('path:bambu-copy', (_e, p) => {
 });
 
 // bold system font for 3D text, per platform
-ipcMain.handle('font:load', () => {
+// ---------- installed fonts (for 3D text / bottom inlays) ----------
+// TrueType/OpenType outline fonts only (.ttc collections and bitmap .fon can't be turned into shapes)
+let fontList = null;
+function listFonts() {
+  if (fontList) return fontList;
+  const out = new Map(); // name -> file
+  const ok = (f) => /\.(ttf|otf)$/i.test(f) && fs.existsSync(f);
+  if (process.platform === 'win32') {
+    const winFonts = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts');
+    for (const hive of ['HKLM', 'HKCU']) {
+      try {
+        const txt = execFileSync('reg', ['query', `${hive}\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Fonts`], { encoding: 'utf8', windowsHide: true });
+        for (const line of txt.split(/\r?\n/)) {
+          const m = line.match(/^\s{4}(.+?)\s{4}REG_(?:EXPAND_)?SZ\s{4}(.+)$/);
+          if (!m) continue;
+          const name = m[1].replace(/\s*\((TrueType|OpenType)\)\s*$/i, '').trim();
+          const file = path.isAbsolute(m[2]) ? m[2] : path.join(winFonts, m[2]);
+          if (ok(file) && !name.includes(' & ')) out.set(name, file);
+        }
+      } catch {}
+    }
+  } else {
+    const dirs = process.platform === 'darwin'
+      ? ['/System/Library/Fonts', '/Library/Fonts', path.join(app.getPath('home'), 'Library', 'Fonts')]
+      : ['/usr/share/fonts', '/usr/local/share/fonts', path.join(app.getPath('home'), '.fonts'), path.join(app.getPath('home'), '.local', 'share', 'fonts')];
+    const walk = (d, depth) => {
+      if (depth > 5) return;
+      let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+      for (const e of es) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) walk(p, depth + 1);
+        else if (ok(p)) out.set(e.name.replace(/\.(ttf|otf)$/i, '').replace(/[-_]+/g, ' '), p);
+      }
+    };
+    for (const d of dirs) walk(d, 0);
+  }
+  fontList = [...out.entries()].map(([name, file]) => ({ name, file })).sort((a, b) => a.name.localeCompare(b.name));
+  return fontList;
+}
+ipcMain.handle('fonts:list', () => listFonts().map((f) => ({ name: f.name, file: f.file })));
+
+ipcMain.handle('font:load', (_e, file) => {
+  // a font the user picked: only files from the installed-font list are read
+  if (file) {
+    const f = listFonts().find((x) => x.file === file);
+    if (f) { try { return fs.readFileSync(f.file); } catch {} }
+  }
   const winFonts = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts');
   const cands = {
     win32: ['segoeuib.ttf', 'arialbd.ttf', 'arial.ttf', 'segoeui.ttf'].map((f) => path.join(winFonts, f)),
