@@ -288,6 +288,8 @@ function listFonts() {
   return fontList;
 }
 ipcMain.handle('fonts:list', () => listFonts().map((f) => ({ name: f.name, file: f.file })));
+// name of the font used when none is picked (shown as "Default (…)")
+ipcMain.handle('fonts:default-name', () => (process.platform === 'win32' && fs.existsSync(path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts', 'AGENCYB.TTF')) ? 'Agency FB Bold' : 'bold'));
 
 ipcMain.handle('font:load', (_e, file) => {
   // a font the user picked: only files from the installed-font list are read
@@ -297,7 +299,8 @@ ipcMain.handle('font:load', (_e, file) => {
   }
   const winFonts = path.join(process.env.WINDIR || 'C:\\Windows', 'Fonts');
   const cands = {
-    win32: ['segoeuib.ttf', 'arialbd.ttf', 'arial.ttf', 'segoeui.ttf'].map((f) => path.join(winFonts, f)),
+    // default 3D-text font: Agency FB Bold (ships with Microsoft Office), else Segoe UI Bold / Arial Bold
+    win32: ['AGENCYB.TTF', 'segoeuib.ttf', 'arialbd.ttf', 'arial.ttf', 'segoeui.ttf'].map((f) => path.join(winFonts, f)),
     darwin: ['/System/Library/Fonts/Supplemental/Arial Bold.ttf', '/Library/Fonts/Arial Bold.ttf', '/System/Library/Fonts/Supplemental/Verdana Bold.ttf', '/System/Library/Fonts/Supplemental/Arial.ttf'],
     linux: ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', '/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf', '/usr/share/fonts/TTF/DejaVuSans-Bold.ttf',
       '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf', '/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf', '/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf',

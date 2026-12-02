@@ -13,6 +13,7 @@ export async function lastFont(api) {
 // container: element to fill. Returns { file(), setText(t) }.
 export function fontPicker(container, api, { initial = '', text = 'Aa', onChange } = {}) {
   let file = initial, sample = text;
+  let defaultLabel = 'Default';
   container.innerHTML = `
     <label>Font</label>
     <input type="text" class="fp-search" placeholder="Search fonts…" spellcheck="false">
@@ -25,7 +26,7 @@ export function fontPicker(container, api, { initial = '', text = 'Aa', onChange
   const fill = () => {
     const q = search.value.trim().toLowerCase();
     const shown = all.filter((f) => !q || f.name.toLowerCase().includes(q)).slice(0, 400);
-    list.innerHTML = `<option value="">Default (bold)</option>` + shown.map((f) => `<option value="${f.file.replace(/"/g, '&quot;')}">${f.name.replace(/</g, '&lt;')}</option>`).join('');
+    list.innerHTML = `<option value="">${defaultLabel}</option>` + shown.map((f) => `<option value="${f.file.replace(/"/g, '&quot;')}">${f.name.replace(/</g, '&lt;')}</option>`).join('');
     list.value = file;
     if (list.value !== file && file) { // keep the chosen font visible even when filtered out
       const cur = all.find((f) => f.file === file);
@@ -37,6 +38,7 @@ export function fontPicker(container, api, { initial = '', text = 'Aa', onChange
     catch { const g = prev.getContext('2d'); g.clearRect(0, 0, prev.width, prev.height); g.fillStyle = '#f5c26b'; g.font = '14px sans-serif'; g.fillText('This font can\'t be used for 3D text', 8, 30); }
   };
   fonts(api).then((f) => { all = f; fill(); });
+  api.defaultFontName().then((n) => { defaultLabel = `Default (${n})`; fill(); }).catch(() => {});
   search.addEventListener('input', fill);
   [search, list].forEach((el) => el.addEventListener('keydown', (e) => e.stopPropagation()));
   list.addEventListener('change', async () => {
