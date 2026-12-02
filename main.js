@@ -34,7 +34,7 @@ function saveSettings() {
 const winState = new Map(); // win -> { dirty, forceClose, pendingOpen }
 let updateChecked = false;
 
-const MODEL_EXT = ['3mf', 'stl', 'obj', 'ply'];
+const MODEL_EXT = ['3mf', 'stl', 'obj', 'ply', 'glb', 'gltf'];
 
 function filesFromArgv(argv) {
   return argv.slice(1).filter((a) => {
@@ -237,6 +237,19 @@ ipcMain.handle('dialog:open', async (e, opts = {}) => {
 });
 
 ipcMain.handle('file:read', (_e, p) => readModel(p));
+
+// Files a model refers to (OBJ .mtl + textures, glTF .bin + textures), read relative to the model.
+// Only images / material / buffer files, and only from the model's folder or the one above it.
+ipcMain.handle('file:read-near', (_e, modelPath, rel) => {
+  if (!modelPath || !rel || /^[a-z]+:/i.test(rel)) return null;
+  let r = rel; try { r = decodeURIComponent(rel); } catch {}
+  const base = path.dirname(modelPath);
+  const p = path.resolve(base, r.replace(/\\/g, '/'));
+  const allowedRoot = path.dirname(base);
+  if (!(p + path.sep).startsWith(allowedRoot + path.sep) && p !== allowedRoot) return null;
+  if (!/\.(png|jpe?g|webp|bmp|gif|tga|ktx2|mtl|bin)$/i.test(p)) return null;
+  try { return fs.readFileSync(p); } catch { return null; }
+});
 
 ipcMain.handle('dialog:save', async (e, { defaultName, ext }) => {
   const r = await dialog.showSaveDialog(winOf(e), {

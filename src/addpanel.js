@@ -1,7 +1,7 @@
 // Insert › Add window (like 3D Builder's Add): models, icons/images/SVGs, recents, and the shape library.
 import { LIBRARY, makeLibraryShape } from './library.js';
 
-const MODEL_EXT = ['3mf', 'stl', 'obj', 'ply'];
+const MODEL_EXT = ['3mf', 'stl', 'obj', 'ply', 'glb', 'gltf'];
 const IMAGE_EXT = ['svg', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'ico'];
 const MAX_RECENT = 16;
 const ext = (n) => n.split('.').pop().toLowerCase();
@@ -43,7 +43,7 @@ export async function openAdd() {
   open(`
     <div class="sheet-head"><h2>Add</h2><button class="sheet-x" title="Close (Esc)">×</button></div>
     <div class="add-actions">
-      <button class="add-big" data-a="model">${MODEL_THUMB}<b>3D model</b><span>3MF, STL, OBJ, PLY</span></button>
+      <button class="add-big" data-a="model">${MODEL_THUMB}<b>3D model</b><span>3MF, GLB, OBJ, STL, PLY</span></button>
       <button class="add-big" data-a="image"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="M21 15l-5-5L5 21"/></svg><b>Icon or image</b><span>SVG, PNG, JPG… turned into 3D</span></button>
       <button class="add-big" data-a="library"><svg viewBox="0 0 24 24"><path d="M9 2v12a5 5 0 0 0 10 0v-2"/><circle cx="5" cy="19" r="3"/></svg><b>Shape library</b><span>Hooks, loops, brackets…</span></button>
     </div>

@@ -12,6 +12,11 @@ import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
 import { unzipSync } from 'fflate';
 import { initShapeParams, openShapeSettings, hasParams } from './shapeparams.js';
+import { flattenAppearance, hasAppearance, materialsOf, setEmissive, setWireframe, appearanceOf, textureBytes } from './appearance.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
+import { PLYLoader } from 'three/addons/loaders/PLYLoader.js';
 import { initPrintPanel, showPrintPanel, slice as slicePrint, printNow, saveSliced, control as printControl, openPrinterSetup, printerStatus, hasSlice, printVia, printerInfo } from './printpanel.js';
 import { initPrinterPage, showPrinterPage, toggleCamera, cameraOn } from './printerpage.js';
 
@@ -161,17 +166,32 @@ const floorMat = new THREE.ShaderMaterial({
     }`,
 });
 // keep the fade centred on what you're looking at
+let floorMesh = null;
 function updateFloor() {
   const cam = camera;
   floorMat.uniforms.uCam.value.copy(controls.target);
   const dist = cam.position.distanceTo(controls.target);
   floorMat.uniforms.uFade.value = Math.max(300, dist * 1.8);
+  if (floorMesh) {
+    const S = Math.max(4000, dist * 40);
+    const snap = 500; // keep the grid pattern still while it follows
+    floorMesh.scale.set(S, S, 1);
+    floorMesh.position.set(Math.round(controls.target.x / snap) * snap, Math.round(controls.target.y / snap) * snap, 0);
+    floorMesh.updateMatrixWorld(true);
+  }
+  // near/far follow the zoom, so a 5 mm part and a 2 km city area both draw cleanly
+  const near = Math.max(0.1, dist / 2000), far = Math.max(20000, dist * 60);
+  if (persp.near !== near || persp.far !== far) { persp.near = near; persp.far = far; persp.updateProjectionMatrix(); }
+  if (orthoCam.far !== far) { orthoCam.near = -far; orthoCam.far = far; orthoCam.updateProjectionMatrix(); }
 }
 function buildPlate() {
   plateGroup.clear();
   const { w, d } = state.plate;
   // infinite floor: one big quad, grid drawn per-pixel on the GPU and faded with distance
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(200000, 200000), floorMat);
+  // unit square, resized and moved under the camera every frame (updateFloor): looks infinite,
+  // stays precise (one giant quad shimmers because the GPU runs out of float precision)
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), floorMat);
+  floorMesh = floor;
   floorMat.uniforms.uPlate.value.set(w / 2, d / 2);
   floor.renderOrder = -2;
   floor.frustumCulled = false;
@@ -309,14 +329,26 @@ function geometryFromArrays(r) {
   return g;
 }
 
-function createObject(geometry, { name, color, position, keepWorld } = {}) {
+function createObject(geometry, { name, color, position, keepWorld, look } = {}) {
   let c;
   if (geometry.userData.center) { c = geometry.userData.center; delete geometry.userData.center; }
   else c = prepGeometry(geometry);
-  const mesh = new THREE.Mesh(geometry, makeMaterial(color || DEFAULT_COLORS[(nextId - 1) % DEFAULT_COLORS.length]));
+  // look: { materials, appearance } from src/appearance.js keeps textures / vertex colors / per-part materials
+  const mat = look && look.appearance ? look.materials : makeMaterial(color || DEFAULT_COLORS[(nextId - 1) % DEFAULT_COLORS.length]);
+  const mesh = new THREE.Mesh(geometry, mat);
+  if (look && look.appearance) {
+    mesh.userData.appearance = look.appearance;
+    if (state.wireframe) setWireframe(mesh, true);
+    // textures keep decoding after the model is in: redraw as each one arrives (rendering is on demand)
+    for (const mt of [].concat(mat)) {
+      const img = mt.map && mt.map.image;
+      if (img && img.addEventListener && !img.complete) img.addEventListener('load', () => { mt.map.needsUpdate = true; requestRender(); }, { once: true });
+    }
+    setTimeout(requestRender, 300);
+  }
   mesh.userData.id = nextId++;
   mesh.name = name || 'Object ' + mesh.userData.id;
-  mesh.userData.color = '#' + mesh.material.color.getHexString();
+  mesh.userData.color = look && look.appearance ? (color || look.color || '#cccccc') : '#' + mesh.material.color.getHexString();
   if (keepWorld) mesh.position.copy(c);
   else if (position) mesh.position.copy(position);
   mesh.updateMatrixWorld(true);
@@ -453,7 +485,7 @@ function triCount(m) { const g = m.geometry; return (g.index ? g.index.count : g
 const undoStack = [], redoStack = [];
 function snapshot() {
   return {
-    objects: state.objects.map((m) => ({ m, g: m.geometry, p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.clone(), c: m.userData.color, e: m.userData.extruder, n: m.name, v: m.visible })),
+    objects: state.objects.map((m) => ({ m, g: m.geometry, p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.clone(), c: m.userData.color, e: m.userData.extruder, n: m.name, v: m.visible, mat: m.material, ap: m.userData.appearance })),
     selection: state.selection.slice(),
   };
 }
@@ -469,7 +501,10 @@ function restore(snap) {
   for (const o of snap.objects) {
     const m = o.m;
     m.geometry = o.g; m.position.copy(o.p); m.quaternion.copy(o.q); m.scale.copy(o.s);
-    m.name = o.n; m.visible = o.v; setColor(m, o.c); m.userData.extruder = o.e;
+    m.name = o.n; m.visible = o.v; m.userData.extruder = o.e;
+    // material(s) back as they were (keeps textures / per-part colors), then the plain color
+    if (o.mat) { m.material = o.mat; m.userData.appearance = o.ap; m.userData.color = o.c; if (!o.ap && m.material.color) m.material.color.set(o.c); }
+    else setColor(m, o.c);
     m.updateMatrixWorld(true);
     scene.add(m); state.objects.push(m);
   }
@@ -496,9 +531,9 @@ function updateTitle() {
 // Selection
 // ====================================================================
 function setSelection(list) {
-  for (const m of state.objects) m.material.emissive.setHex(0x000000);
+  for (const m of state.objects) setEmissive(m, 0x000000);
   state.selection = list.filter((m) => m.visible !== false);
-  for (const m of state.selection) m.material.emissive.setHex(0x0b3d1c);
+  for (const m of state.selection) setEmissive(m, 0x0b3d1c);
   updateGizmo();
   refreshUI();
 }
@@ -711,7 +746,9 @@ function duplicate() {
   pushUndo();
   const b = worldBox(state.selection); const size = new THREE.Vector3(); b.getSize(size);
   const clones = state.selection.map((m) => {
-    const c = new THREE.Mesh(m.geometry, makeMaterial(m.userData.color));
+    // textured / multi-color objects keep their look (materials cloned, textures shared)
+    const c = new THREE.Mesh(m.geometry, hasAppearance(m) ? materialsOf(m).map((x) => x.clone()) : makeMaterial(m.userData.color));
+    if (hasAppearance(m)) c.userData.appearance = m.userData.appearance;
     c.position.copy(m.position); c.quaternion.copy(m.quaternion); c.scale.copy(m.scale);
     c.position.x += size.x + 5;
     c.userData.id = nextId++; c.userData.color = m.userData.color; c.userData.extruder = m.userData.extruder; c.name = m.name + ' copy';
@@ -909,6 +946,13 @@ async function doRepair() {
 }
 
 function setColor(m, hex) {
+  // painting a textured / multi-color object makes it one solid color (undo brings the look back)
+  if (hasAppearance(m)) {
+    const sel = state.selection.includes(m);
+    m.material = makeMaterial(hex);
+    delete m.userData.appearance;
+    if (sel) setEmissive(m, 0x0b3d1c);
+  }
   m.userData.color = hex; m.material.color.set(hex);
 }
 function paint(hex) {
@@ -1028,7 +1072,11 @@ async function importFiles(files, { replace = false } = {}) {
         const ext = extOf(f.name);
         const data = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data);
         if (ext === '3mf') return await parse3mf(data, f.name, tr(i), replace && files.length === 1);
-        if (['stl', 'obj', 'ply'].includes(ext)) {
+        // formats with their own look (textures / colors) load on the main thread
+        if (ext === 'glb' || ext === 'gltf') return await parseGltf(data, f.name, f.path);
+        if (ext === 'obj') return await parseObj(data, f.name, f.path);
+        if (ext === 'ply') return await parsePly(data, f.name);
+        if (['stl'].includes(ext)) {
           const copy = data.slice();
           const [r] = await job('parse', { ext, data: copy, name: f.name }, [copy.buffer], tr(i));
           return [createObject(geometryFromArrays(r), { name: stem(f.name) })];
@@ -1047,6 +1095,13 @@ async function importFiles(files, { replace = false } = {}) {
     addObjects(made, { place: !fromProject && made.length === 1 });
     if (!fromProject && made.length > 1) { dropToPlate(made); }
     frameAll();
+    // say so when something is bigger than the plate (it's shown at its real size, not shrunk)
+    const big = made.find((m) => { const s = new THREE.Vector3(); worldBox([m]).getSize(s); return s.x > state.plate.w || s.y > state.plate.d; });
+    if (big) {
+      const s = new THREE.Vector3(); worldBox([big]).getSize(s);
+      const fmt = (v) => (v >= 10000 ? (v / 1000).toFixed(1) + ' m' : Math.round(v) + ' mm');
+      toast(`“${big.name}” is ${fmt(s.x)} × ${fmt(s.y)}, bigger than the ${state.plate.w} mm plate. It's shown at its real size; scale it down to print it.`);
+    }
     const tris = made.reduce((a, m) => a + triCount(m), 0);
     toast(`Loaded ${made.length} object${made.length > 1 ? 's' : ''} · ${tris.toLocaleString()} triangles`
       + (project ? ' · Bambu project, print settings kept' : ''));
@@ -1064,21 +1119,45 @@ async function parse3mf(data, name, onProgress = () => {}, asProject = false) {
   onProgress(0.4);
   await nextFrame();
   const pending = [];
-  // our own multi-part objects (body + bottom inlays): which filament each part uses
+  // our own multi-part objects (body + bottom inlays): which filament each part uses;
+  // and the file's unit (3MF can be micron … meter), so sizes come in right
   let partsCfg = new Map();
+  let unitScale = 1, unitName = 'millimeter';
   try {
-    const z = unzipSync(data, { filter: (f) => f.name === 'Metadata/model_settings.config' });
+    const z = unzipSync(data, { filter: (f) => f.name === 'Metadata/model_settings.config' || f.name === '3D/3dmodel.model' });
     if (z['Metadata/model_settings.config']) partsCfg = readPartsConfig(new TextDecoder().decode(z['Metadata/model_settings.config']));
+    if (z['3D/3dmodel.model']) {
+      const head = new TextDecoder().decode(z['3D/3dmodel.model'].subarray(0, 4096));
+      const u = (head.match(/<model\b[^>]*\bunit="([^"]+)"/i) || [])[1];
+      if (u) { unitName = u.toLowerCase(); unitScale = { micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000 }[unitName] || 1; }
+    }
   } catch {}
+  const toMm = new THREE.Matrix4().makeScale(unitScale, unitScale, unitScale);
   const roots = group.children.length ? group.children : [group];
   for (const root of roots) {
     const geos = []; let color = null;
     const partColors = [];
     root.updateMatrixWorld(true);
+    // anything with a real look (textures, vertex colors, several materials) keeps it
+    const partList0 = partsCfg.get(root.name);
+    if (!partList0) {
+      const flat = flattenAppearance(root, toMm);
+      if (!flat) continue;
+      const objName = root.name || stem(name);
+      if (flat.appearance) {
+        pending.push(Promise.resolve(createObject(flat.geometry, { name: objName, keepWorld: true, look: flat, color: flat.color === '#ffffff' ? null : flat.color })));
+        continue;
+      }
+      // plain single color: centre + BVH on a worker core, as before
+      const item = { position: new Float32Array(flat.geometry.attributes.position.array), normal: new Float32Array(flat.geometry.attributes.normal.array) };
+      const c0 = flat.color === '#ffffff' ? null : flat.color;
+      pending.push(job('prep', { item }, itemTransfers([item])).then(([r]) => createObject(geometryFromArrays(r), { name: objName, color: c0, keepWorld: true })));
+      continue;
+    }
     root.traverse((o) => {
       if (!o.isMesh) return;
       let g = o.geometry.clone();
-      g.applyMatrix4(o.matrixWorld);
+      g.applyMatrix4(toMm.clone().multiply(o.matrixWorld));
       if (o.matrixWorld.determinant() < 0) flipWinding(g);
       for (const k of Object.keys(g.attributes)) if (k !== 'position' && k !== 'normal') g.deleteAttribute(k);
       if (g.index) g = g.toNonIndexed();
@@ -1118,7 +1197,81 @@ async function parse3mf(data, name, onProgress = () => {}, asProject = false) {
   const out = await Promise.all(pending);
   onProgress(1);
   if (!out.length) throw new Error('no meshes found');
+  if (unitScale !== 1) toast(`${name}: file is in ${unitName}s; shown at real size in mm`);
   return placeImported(out);
+}
+
+// ---------- formats that carry their own look: glTF/GLB, OBJ+MTL, PLY ----------
+const ab = (u8) => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', bmp: 'image/bmp', gif: 'image/gif' };
+// referenced files → blob: URLs, so loaders can fetch them (the page can't read the disk itself)
+async function nearFiles(filePath, names) {
+  const map = new Map();
+  if (!filePath) return map;
+  await Promise.all([...new Set(names)].filter((n) => n && !/^(data|blob):/i.test(n)).map(async (n) => {
+    const bytes = await api.readNear(filePath, n).catch(() => null);
+    if (bytes) map.set(n, URL.createObjectURL(new Blob([bytes], { type: MIME[extOf(n)] || 'application/octet-stream' })));
+  }));
+  return map;
+}
+function managerFor(map) {
+  const m = new THREE.LoadingManager();
+  m.setURLModifier((u) => {
+    const key = [...map.keys()].find((k) => u === k || u.endsWith('/' + k) || decodeURIComponent(u).endsWith(k.replace(/\\/g, '/')));
+    return key ? map.get(key) : u;
+  });
+  return m;
+}
+const Y_UP_TO_Z_UP = new THREE.Matrix4().makeRotationX(Math.PI / 2);
+
+async function parseGltf(data, name, filePath) {
+  let map = new Map();
+  if (extOf(name) === 'gltf') {
+    // external .bin buffers and images live next to the .gltf
+    const json = JSON.parse(new TextDecoder().decode(data));
+    map = await nearFiles(filePath, [...(json.buffers || []), ...(json.images || [])].map((x) => x.uri).filter(Boolean));
+  }
+  const loader = new GLTFLoader(managerFor(map));
+  const gltf = await loader.parseAsync(extOf(name) === 'gltf' ? new TextDecoder().decode(data) : ab(data), '');
+  // glTF is metres, Y up → Meshwerk's millimetres, Z up
+  const toScene = Y_UP_TO_Z_UP.clone().multiply(new THREE.Matrix4().makeScale(1000, 1000, 1000));
+  const flat = flattenAppearance(gltf.scene, toScene);
+  for (const u of map.values()) setTimeout(() => URL.revokeObjectURL(u), 60000);
+  if (!flat) throw new Error('no meshes found');
+  return [createObject(flat.geometry, { name: stem(name), look: flat, color: flat.appearance ? null : flat.color, keepWorld: true })];
+}
+
+async function parseObj(data, name, filePath) {
+  const text = new TextDecoder().decode(data);
+  const ours = text.startsWith('# Meshwerk') || text.startsWith('# Forge3D'); // ours are Z up already
+  const loader = new OBJLoader();
+  const libs = [...text.matchAll(/^\s*mtllib\s+(.+?)\s*$/gm)].map((m) => m[1]);
+  if (libs.length && filePath) {
+    const mtlFiles = await nearFiles(filePath, libs);
+    for (const [lib, url] of mtlFiles) {
+      const mtlText = await (await fetch(url)).text();
+      URL.revokeObjectURL(url);
+      // texture files named in the .mtl (relative to the .obj's folder)
+      const maps = [...mtlText.matchAll(/^\s*(?:map_\w+|bump|disp|decal|norm)\s+(?:-\S+\s+\S+\s+)*(.+?)\s*$/gim)].map((m) => m[1]);
+      const texFiles = await nearFiles(filePath, maps);
+      const mtl = new MTLLoader(managerFor(texFiles)).parse(mtlText, '');
+      mtl.preload();
+      loader.setMaterials(mtl);
+    }
+  }
+  const root = loader.parse(text);
+  const flat = flattenAppearance(root, ours ? new THREE.Matrix4() : Y_UP_TO_Z_UP);
+  if (!flat) throw new Error('no meshes found');
+  // OBJ has no unit: millimetres
+  return [createObject(flat.geometry, { name: stem(name), look: flat })];
+}
+
+async function parsePly(data, name) {
+  const g = new PLYLoader().parse(ab(data));
+  const mesh = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0xffffff }));
+  const flat = flattenAppearance(mesh);
+  if (!flat) throw new Error('no meshes found');
+  return [createObject(flat.geometry, { name: stem(name), look: flat })];
 }
 
 function placeImported(out) {
@@ -1181,24 +1334,53 @@ async function importDialog() {
 
 // local mesh + matrix; the workers do the world transform themselves
 // bodies and their bottom inlays (partOf = index of the body in this list)
-function exportPayload() {
+// with a texture list, objects that carry a look (colours / textures) are written with it (build3mf)
+function lookItem(m, textures) {
+  const a = appearanceOf(m);
+  if (!a) return null;
+  const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry; // the BVH index keeps groups in place
+  const A = g.attributes;
+  return {
+    position: new Float32Array(A.position.array), normal: null, index: null,
+    appearance: {
+      groups: a.groups,
+      uv: A.uv ? new Float32Array(A.uv.array) : null,
+      color: A.color ? new Float32Array(A.color.array) : null,
+      materials: a.materials.map((mt) => {
+        let texture = null;
+        if (mt.texture) { texture = textures.indexOf(mt.texture); if (texture < 0) texture = textures.push(mt.texture) - 1; }
+        return { color: mt.color, vertexColors: !!mt.vertexColors, texture, flipV: !!mt.texture && mt.texture.flipY === false };
+      }),
+    },
+  };
+}
+
+function exportPayload(textures = null) {
   const out = [];
   for (const m of state.objects.filter((o) => o.visible)) {
     const body = out.length;
-    out.push({ name: m.name, color: m.userData.color, extruder: m.userData.extruder || 1, ...localItem(m) });
+    out.push({ name: m.name, color: m.userData.color, extruder: m.userData.extruder || 1, ...localItem(m), ...((textures && lookItem(m, textures)) || {}) });
     for (const p of inlaysOf(m)) out.push({ name: p.name, color: p.userData.inlay.color, extruder: p.userData.inlay.extruder, partOf: body, ...localItem(p) });
   }
   return out;
 }
 
 async function build3mf(withThumb = true) {
-  const objects = exportPayload();
+  const textureObjects = [];
+  const objects = exportPayload(textureObjects);
+  // texture images become files in the package; one that cannot be read leaves its parts a flat colour
+  const textures = [];
+  const texSlot = [];
+  for (const t of textureObjects) { const d = await textureBytes(t); texSlot.push(d ? textures.push(d) - 1 : null); }
+  for (const o of objects) if (o.appearance) for (const mt of o.appearance.materials) if (mt.texture !== null) mt.texture = texSlot[mt.texture];
   const thumbP = withThumb ? makeThumbnail() : Promise.resolve(null);
   const ox = state.plate.w / 2, oy = state.plate.d / 2;
   // each object is welded + written to XML on its own core
   const tr = tracker(`Saving ${objects.length} object${objects.length > 1 ? 's' : ''}`, objects.length + 1);
-  const chunks = await Promise.all(objects.map((o, oi) =>
-    job('objXml', { o, oi, ox, oy }, itemTransfers([o]), tr(oi)).then((r) => r.bytes)));
+  const made = await Promise.all(objects.map((o, oi) =>
+    job('objXml', { o, oi, ox, oy }, itemTransfers([o]), tr(oi))));
+  const chunks = made.map((r) => r.bytes);
+  const resChunks = made.map((r) => r.res).filter((r) => r && r.length);
   const thumbnail = await thumbP;
   const meta = objects.map((o) => ({ name: o.name, color: o.color }));
   // objects with inlays become one object made of parts, each part with its own filament
@@ -1213,9 +1395,9 @@ async function build3mf(withThumb = true) {
     assemblies.push({ id, name: o.name, extruder: o.extruder, parts: [{ id: k + 2, name: o.name, extruder: o.extruder }, ...parts.map(({ p, j }) => ({ id: j + 2, name: p.name, extruder: p.extruder }))] });
     items.push(id);
   });
-  const transfers = chunks.map((c) => c.buffer);
+  const transfers = [...chunks, ...resChunks, ...textures.map((t) => t.bytes)].map((c) => c.buffer);
   if (thumbnail) transfers.push(thumbnail.buffer);
-  const r = await job('pack3mf', { meta, chunks, thumbnail, ox, oy, assemblies, items }, transfers, tr(objects.length));
+  const r = await job('pack3mf', { meta, chunks, thumbnail, ox, oy, assemblies, items, resChunks, textures }, transfers, tr(objects.length));
   return r.bytes;
 }
 
@@ -1437,18 +1619,19 @@ async function makeThumbnail() {
     const r = b.getBoundingSphere(new THREE.Sphere()).radius || 10;
     const dist = r / Math.sin(THREE.MathUtils.degToRad(15)) * 1.05;
     cam.position.copy(c).add(new THREE.Vector3(0.55, -0.8, 0.55).normalize().multiplyScalar(dist));
+    cam.near = Math.max(0.5, dist / 2000); cam.far = dist + r * 4; cam.updateProjectionMatrix(); // huge models (e.g. a 349 m city area)
     cam.lookAt(c);
     const light = keyLight.clone(); cam.add(light); scene.add(cam);
     const vis = [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible];
     plateGroup.visible = selBox.visible = gizmo.visible = splitPlane.visible = false;
-    for (const m of state.selection) m.material.emissive.setHex(0);
+    for (const m of state.selection) setEmissive(m, 0);
     renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear();
     renderer.render(scene, cam);
     const px = new Uint8Array(size * size * 4);
     renderer.readRenderTargetPixels(rt, 0, 0, size, size, px);
     renderer.setRenderTarget(null);
     [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible] = vis;
-    for (const m of state.selection) m.material.emissive.setHex(0x0b3d1c);
+    for (const m of state.selection) setEmissive(m, 0x0b3d1c);
     scene.remove(cam); rt.dispose();
     const canvas = new OffscreenCanvas(size, size);
     const ctx = canvas.getContext('2d');
@@ -1500,7 +1683,7 @@ function setOrtho(on) {
 }
 function setWire(on) {
   state.wireframe = on;
-  for (const m of state.objects) m.material.wireframe = on;
+  for (const m of state.objects) setWireframe(m, on);
   requestRender(); buildRibbon();
 }
 
@@ -1562,7 +1745,21 @@ const TABS = {
         const b = document.createElement('button'); b.className = 'swatch' + (slot === i + 1 ? ' on' : ''); b.style.background = c; b.title = `Filament ${i + 1}`;
         b.onclick = () => paintFilament(i); sw.appendChild(b);
       });
-      return [sw, sep(), field('', `<div class="note" style="max-width:220px">These are the project's filaments. Add or change colors in Bambu Studio.</div>`)];
+      // any colour, for looking at the model: only the filament slots above decide what gets printed
+      const free = document.createElement('div'); free.className = 'swatches';
+      for (const c of PALETTE) {
+        const b = document.createElement('button'); b.className = 'swatch' + (cur === c ? ' on' : ''); b.style.background = c; b.title = c;
+        b.onclick = () => paint(c); free.appendChild(b);
+      }
+      const wrap = (label, el) => { const f = field(label, ''); f.appendChild(el); return f; };
+      return [
+        wrap('Filament (what prints)', sw), sep(),
+        wrap('Any color (view only)', free),
+        field('Custom color', `<input type="color" value="${cur || '#16a34a'}">`, (el) => {
+          el.querySelector('input').onchange = (e) => paint(e.target.value);
+        }),
+        field('', `<div class="note" style="max-width:240px">Filaments set which AMS slot prints an object. Other colors only change how it looks here and are not saved in a Bambu project.</div>`),
+      ];
     }
     for (const c of PALETTE) {
       const b = document.createElement('button'); b.className = 'swatch' + (cur === c ? ' on' : ''); b.style.background = c; b.title = c;
@@ -2004,3 +2201,5 @@ api.onAsk(async (req) => {
   api.answerAsk(req.id, index);
 });
 Object.assign(window.__forge, { ask });
+// appearance (textures / vertex colors / per-part materials): see src/appearance.js
+Object.assign(window.__forge, { appearanceOf, textureBytes, hasAppearance, importFiles });

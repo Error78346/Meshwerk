@@ -194,7 +194,97 @@ function worldPositions(o) {
   return g.attributes.position.array;
 }
 
+// ----- colours and textures (3MF materials extension) -----
+// Per-corner properties: a triangle says which colour / uv entry each corner uses, so welded
+// vertices can keep different colours. Ids: 1 = basematerials, objects 2.., then
+//   colorgroup / texture2dgroup of object oi: LOOK_BASE + oi * 4096 (+ 1 + material index), textures: TEX_BASE + n
+const LOOK_BASE = 1000000, TEX_BASE = 500000;
+const srgbOf = (c) => { c = Math.min(1, Math.max(0, c)); return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055; };
+const linearOf = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+const byte = (c) => Math.round(Math.min(1, Math.max(0, c)) * 255).toString(16).padStart(2, '0');
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+
+function objXmlLook({ o, oi, ox, oy }) {
+  const look = o.appearance;
+  const pos = worldPositions(o);
+  const nTri = pos.length / 9;
+  // worldPositions swaps corners 2 and 3 of mirrored objects; the per-corner data follows
+  if (o.matrix && new Matrix4().fromArray(o.matrix).determinant() < 0) {
+    for (const [arr, k] of [[look.uv, 2], [look.color, 3]]) {
+      if (!arr) continue;
+      for (let i = 0; i < arr.length; i += 3 * k) for (let j = 0; j < k; j++) { const t = arr[i + k + j]; arr[i + k + j] = arr[i + 2 * k + j]; arr[i + 2 * k + j] = t; }
+    }
+  }
+  const triMat = new Int32Array(nTri);
+  for (const gr of look.groups.length ? look.groups : [{ start: 0, count: nTri * 3, materialIndex: 0 }]) {
+    for (let t = Math.floor(gr.start / 3); t < Math.min(nTri, Math.floor((gr.start + gr.count) / 3)); t++) triMat[t] = gr.materialIndex || 0;
+  }
+  const base = LOOK_BASE + oi * 4096;
+  const colors = [], colorIdx = new Map();
+  const colorOf = (rgb) => {
+    const key = rgb.map((c) => byte(srgbOf(c))).join('');
+    let id = colorIdx.get(key);
+    if (id === undefined) { id = colors.length; colorIdx.set(key, id); colors.push(key); }
+    return id;
+  };
+  const solids = [], solidIdx = new Map(); // plain-colour materials stay materials (basematerials)
+  const solidOf = (hex) => { let id = solidIdx.get(hex); if (id === undefined) { id = solids.length; solidIdx.set(hex, id); solids.push(hex); } return id; };
+  const texGroups = new Map(); // material index -> { coords: [], map }
+  const coordOf = (mi, u, v) => {
+    let g = texGroups.get(mi);
+    if (!g) texGroups.set(mi, (g = { coords: [], map: new Map() }));
+    const key = u.toFixed(6) + '_' + v.toFixed(6);
+    let id = g.map.get(key);
+    if (id === undefined) { id = g.coords.length; g.map.set(key, id); g.coords.push([u, v]); }
+    return id;
+  };
+
+  const map = new Map(), verts = [], ids = new Uint32Array(pos.length / 3);
+  for (let i = 0, v = 0; i < pos.length; i += 3, v++) {
+    const x = r4(pos[i] + ox), y = r4(pos[i + 1] + oy), z = r4(pos[i + 2]);
+    const key = x + '_' + y + '_' + z;
+    let id = map.get(key);
+    if (id === undefined) { id = verts.length / 3; map.set(key, id); verts.push(x, y, z); }
+    ids[v] = id;
+  }
+  const chunk = [`<object id="${oi + 2}" name="${esc(o.name)}" type="model" pid="1" pindex="${oi}">\n<mesh>\n<vertices>\n`];
+  for (let i = 0; i < verts.length; i += 3) chunk.push(`<vertex x="${verts[i]}" y="${verts[i + 1]}" z="${verts[i + 2]}"/>\n`);
+  chunk.push('</vertices>\n<triangles>\n');
+  for (let t = 0; t < nTri; t++) {
+    const a = ids[t * 3], b = ids[t * 3 + 1], c = ids[t * 3 + 2];
+    if (a === b || b === c || a === c) continue;
+    const mi = triMat[t], mat = look.materials[mi] || look.materials[0];
+    let pid, p;
+    if (mat.texture !== null && mat.texture !== undefined && look.uv) {
+      pid = base + 1 + mi;
+      p = [0, 1, 2].map((k) => {
+        const u = look.uv[(t * 3 + k) * 2], v = look.uv[(t * 3 + k) * 2 + 1];
+        return coordOf(mi, Number.isFinite(u) ? u : 0, Number.isFinite(v) ? (mat.flipV ? 1 - v : v) : 0);
+      });
+    } else if (mat.vertexColors && look.color) {
+      pid = base;
+      const m = hexRgb(mat.color).map(linearOf);
+      p = [0, 1, 2].map((k) => colorOf([0, 1, 2].map((j) => look.color[(t * 3 + k) * 3 + j] * m[j])));
+    } else {
+      pid = base + 4095;
+      p = [solidOf(mat.color)];
+    }
+    chunk.push(p.length === 1 ? `<triangle v1="${a}" v2="${b}" v3="${c}" pid="${pid}" p1="${p[0]}"/>\n`
+      : `<triangle v1="${a}" v2="${b}" v3="${c}" pid="${pid}" p1="${p[0]}" p2="${p[1]}" p3="${p[2]}"/>\n`);
+  }
+  chunk.push('</triangles>\n</mesh>\n</object>\n');
+  const res = [];
+  if (solids.length) res.push(`<basematerials id="${base + 4095}">\n${solids.map((h, n) => `<base name="Material ${n + 1}" displaycolor="${h.toUpperCase()}FF"/>\n`).join('')}</basematerials>\n`);
+  if (colors.length) res.push(`<m:colorgroup id="${base}">\n${colors.map((h) => `<m:color color="#${h}FF"/>\n`).join('')}</m:colorgroup>\n`);
+  for (const [mi, g] of texGroups) {
+    res.push(`<m:texture2dgroup id="${base + 1 + mi}" texid="${TEX_BASE + look.materials[mi].texture}">\n${g.coords.map(([u, v]) => `<m:tex2coord u="${+u.toFixed(6)}" v="${+v.toFixed(6)}"/>\n`).join('')}</m:texture2dgroup>\n`);
+  }
+  progress(0.95);
+  return { bytes: strToU8(chunk.join('')), res: strToU8(res.join('')) };
+}
+
 function objXml({ o, oi, ox, oy }) {
+  if (o.appearance) return objXmlLook({ o, oi, ox, oy });
   const pos = worldPositions(o);
   const map = new Map();
   const verts = [];
@@ -222,25 +312,28 @@ function objXml({ o, oi, ox, oy }) {
   return { bytes: strToU8(chunk.join('')) };
 }
 
-function pack3mf({ meta, chunks, thumbnail, ox, oy, assemblies = [], items = null }) {
+function pack3mf({ meta, chunks, thumbnail, ox, oy, assemblies = [], items = null, resChunks = [], textures = [] }) {
   progress(0.1);
-  const head = ['<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n',
+  const head = ['<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02">\n',
     '<metadata name="Application">Meshwerk</metadata>\n',
     `<metadata name="Meshwerk:PlateOffset">${ox} ${oy}</metadata>\n`,
     '<resources>\n<basematerials id="1">\n'];
   for (const m of meta) head.push(`<base name="${esc(m.name)}" displaycolor="${m.color.toUpperCase()}FF"/>\n`);
   head.push('</basematerials>\n');
+  // textures, then the colour / uv groups of every object (they must come before what refers to them)
+  const texName = textures.map((t, n) => `3D/Textures/tex_${n}.${t.mime === 'image/png' ? 'png' : 'jpg'}`);
+  textures.forEach((t, n) => head.push(`<m:texture2d id="${TEX_BASE + n}" path="/${texName[n]}" contenttype="${t.mime}" tilestyleu="wrap" tilestylev="wrap" filter="auto"/>\n`));
   // multi-part objects (body + bottom inlays): a components object per assembly
   const asm = assemblies.map((a) => `<object id="${a.id}" name="${esc(a.name)}" type="model">\n<components>\n${a.parts.map((p) => `<component objectid="${p.id}"/>\n`).join('')}</components>\n</object>\n`);
   const buildIds = items || meta.map((_m, oi) => oi + 2);
   const tail = [...asm, '</resources>\n<build>\n', ...buildIds.map((id) => `<item objectid="${id}"/>\n`), '</build>\n</model>\n'];
-  const parts = [strToU8(head.join('')), ...chunks, strToU8(tail.join(''))];
+  const parts = [strToU8(head.join('')), ...resChunks, ...chunks, strToU8(tail.join(''))];
   const total = parts.reduce((a, p) => a + p.length, 0);
   const model = new Uint8Array(total);
   let off = 0; for (const p of parts) { model.set(p, off); off += p.length; }
   progress(0.4);
   const files = {
-    '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/></Types>'),
+    '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/></Types>'),
     '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>'
       + (thumbnail ? '<Relationship Target="/Metadata/thumbnail.png" Id="rel1" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/thumbnail"/>' : '')
       + '</Relationships>'),
@@ -248,6 +341,11 @@ function pack3mf({ meta, chunks, thumbnail, ox, oy, assemblies = [], items = nul
     '3D/3dmodel.model': [model, { level: 4 }],
   };
   if (thumbnail) files['Metadata/thumbnail.png'] = [new Uint8Array(thumbnail), { level: 0 }];
+  if (textures.length) {
+    textures.forEach((t, n) => { files[texName[n]] = [t.bytes, { level: 0 }]; });
+    files['3D/_rels/3dmodel.model.rels'] = strToU8('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+      + texName.map((p, n) => `<Relationship Target="/${p}" Id="tex${n}" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture"/>`).join('') + '</Relationships>');
+  }
   // which filament each part prints with (Bambu Studio reads this; no Application tag on purpose)
   if (assemblies.length) {
     const cfg = ['<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'];
@@ -363,7 +461,7 @@ self.onmessage = async (e) => {
   try {
     const result = await handlers[type](payload);
     if (Array.isArray(result)) postMessage({ id, result }, transfer(result));
-    else postMessage({ id, result }, result.bytes ? [result.bytes.buffer] : []);
+    else postMessage({ id, result }, Object.values(result).filter((v) => ArrayBuffer.isView(v)).map((v) => v.buffer));
   } catch (err) {
     postMessage({ id, error: String((err && err.message) || err) });
   }

@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('forge', {
   newWindow: () => ipcRenderer.invoke('app:new-window'),
   openDialog: (opts) => ipcRenderer.invoke('dialog:open', opts),
   readFile: (p) => ipcRenderer.invoke('file:read', p),
+  readNear: (modelPath, rel) => ipcRenderer.invoke('file:read-near', modelPath, rel),
   pathForFile: (file) => webUtils.getPathForFile(file),
   fileStamp: (p) => ipcRenderer.invoke('file:stamp', p),
   saveDialog: (defaultName, ext) => ipcRenderer.invoke('dialog:save', { defaultName, ext }),
