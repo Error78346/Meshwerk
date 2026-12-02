@@ -1986,3 +1986,21 @@ initPrintPanel({
 initPrinterPage({ api, toast, openPrinterSetup, printVia, printControl, printerInfo, refreshRibbon: () => { if (currentTab === 'printer') buildRibbon(); } });
 window.addEventListener('meshwerk-mode', (e) => { showPrintPanel(e.detail === 'slice'); showPrinterPage(e.detail === 'print'); });
 Object.assign(window.__forge, { slicePrint, printNow, saveSliced, openPrinterSetup, transform, pivot, setMode });
+
+// Questions from the main process (Save changes? on close, update available, …) shown in
+// Meshwerk's own pop-up instead of Windows' plain message box. Esc = the cancel choice.
+window.__meshwerkAsk = true;
+api.onAsk(async (req) => {
+  const text = [req.message, req.detail].filter(Boolean).join('\n\n');
+  const card = $('#modal .modal-card');
+  const onKey = (e) => {
+    if (e.key !== 'Escape' || $('#modal').classList.contains('hidden')) return;
+    e.preventDefault(); e.stopPropagation();
+    const b = card.querySelectorAll('.row .btn')[req.cancelId]; if (b) b.click();
+  };
+  window.addEventListener('keydown', onKey, true);
+  const index = await ask(req.title, text, req.buttons);
+  window.removeEventListener('keydown', onKey, true);
+  api.answerAsk(req.id, index);
+});
+Object.assign(window.__forge, { ask });

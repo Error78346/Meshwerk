@@ -4,7 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const { spawn, execFileSync } = require('child_process');
 // updater is required lazily (after the first window is up) to keep startup lean
-const checkForUpdates = (...a) => require('./updater').checkForUpdates(...a);
+const checkForUpdates = (win, opts) => require('./updater').checkForUpdates(win, { ...opts, ask: askInWindow });
 
 app.setAppUserModelId('com.meshwerk.app');
 
@@ -52,6 +52,27 @@ function iconPath() {
 }
 
 function winOf(e) { return BrowserWindow.fromWebContents(e.sender); }
+
+// Ask a question in Meshwerk's own pop-up inside the window (not Windows' plain message box).
+// Falls back to the Windows box only if the page doesn't respond (e.g. it has frozen).
+// Resolves to the index of the clicked button.
+let askSeq = 0;
+const askWaiting = new Map();
+ipcMain.on('app:ask-reply', (_e, id, index) => { const r = askWaiting.get(id); if (r) { askWaiting.delete(id); r(index); } });
+async function askInWindow(win, { title = 'Meshwerk', message = '', detail = '', buttons = ['OK'], defaultId = 0, cancelId = buttons.length - 1, type = 'info' } = {}) {
+  const native = async () => (await dialog.showMessageBox(win, { type, title: 'Meshwerk', message: title === 'Meshwerk' ? message : title, detail: [title === 'Meshwerk' ? '' : message, detail].filter(Boolean).join('\n\n'), buttons, defaultId, cancelId })).response;
+  if (!win || win.isDestroyed()) return cancelId;
+  const alive = await Promise.race([win.webContents.executeJavaScript('!!window.__meshwerkAsk').catch(() => false), new Promise((r) => setTimeout(() => r(false), 1500))]);
+  if (!alive) return native();
+  if (win.isMinimized()) win.restore();
+  win.focus();
+  const id = ++askSeq;
+  return new Promise((resolve) => {
+    askWaiting.set(id, resolve);
+    win.once('closed', () => { if (askWaiting.has(id)) { askWaiting.delete(id); resolve(cancelId); } });
+    win.webContents.send('app:ask', { id, title, message, detail, buttons, defaultId, cancelId });
+  });
+}
 
 // default save location, like 3D Builder: C:\Users\<you>\3D Objects (Documents/3D Objects on macOS/Linux)
 function objectsDir() {
@@ -130,15 +151,16 @@ function createWindow(openPath = null) {
     const st = winState.get(win);
     if (!st || st.forceClose || !st.dirty) return;
     e.preventDefault();
-    const r = await dialog.showMessageBox(win, {
-      type: 'question',
-      buttons: ['Save', "Don't save", 'Cancel'],
-      defaultId: 0, cancelId: 2,
-      title: 'Meshwerk',
-      message: 'Do you want to save changes to your scene?',
-    });
-    if (r.response === 0) win.webContents.send('app:save-and-close');
-    else if (r.response === 1) { st.forceClose = true; win.close(); }
+    if (st.asking) return; // already asking (X clicked twice)
+    st.asking = true;
+    try {
+      const r = await askInWindow(win, {
+        title: 'Save changes?', message: 'Do you want to save changes to your scene before closing?',
+        buttons: ['Save', "Don't save", 'Cancel'], defaultId: 0, cancelId: 2,
+      });
+      if (r === 0) win.webContents.send('app:save-and-close');
+      else if (r === 1) { st.forceClose = true; win.close(); }
+    } finally { st.asking = false; }
   });
   win.on('closed', () => { winState.delete(win); });
   return win;

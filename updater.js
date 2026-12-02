@@ -48,14 +48,16 @@ async function download(url, dest, onProgress) {
  * @param {BrowserWindow} win
  * @param {{silent:boolean, settings:object, saveSettings:Function}} opts
  */
-async function checkForUpdates(win, { silent, settings, saveSettings }) {
+async function checkForUpdates(win, { silent, settings, saveSettings, ask }) {
   const send = (label, p) => { if (win && !win.isDestroyed()) win.webContents.send('update:progress', label, p); };
-  if (!REPO) { if (!silent) dialog.showMessageBox(win, { message: 'No update source is configured.' }); return; }
+  // Meshwerk's own pop-up (main.js askInWindow); Windows' box only if that isn't available
+  const say = async (o) => (ask ? ask(win, o) : (await dialog.showMessageBox(win, { type: 'info', title: 'Meshwerk', message: o.title, detail: [o.message, o.detail].filter(Boolean).join('\n\n'), buttons: o.buttons || ['OK'], defaultId: o.defaultId || 0, cancelId: o.cancelId })).response);
+  if (!REPO) { if (!silent) say({ title: 'Updates', message: 'No update source is configured.' }); return; }
   try {
     const rel = await latestRelease();
     const current = app.getVersion();
     if (!rel || cmp(rel.tag_name, current) <= 0) {
-      if (!silent) dialog.showMessageBox(win, { type: 'info', title: 'Meshwerk', message: `You're up to date.`, detail: `Meshwerk ${current} is the latest version.` });
+      if (!silent) say({ title: 'You\'re up to date', message: `Meshwerk ${current} is the latest version.`, buttons: ['OK'] });
       return;
     }
     const version = rel.tag_name.replace(/^v/i, '');
@@ -70,16 +72,15 @@ async function checkForUpdates(win, { silent, settings, saveSettings }) {
         ? (process.env.APPIMAGE ? assets.find((a) => /\.AppImage$/i.test(a.name)) : null) || assets.find((a) => /\.deb$/i.test(a.name))
         : null;
     const notes = (rel.body || '').trim().slice(0, 600);
-    const r = await dialog.showMessageBox(win, {
-      type: 'info',
-      title: 'Update available',
-      message: `Meshwerk ${version} is available`,
-      detail: `You have ${current}.${notes ? '\n\n' + notes : ''}`,
+    const choice = await say({
+      title: `Meshwerk ${version} is available`,
+      message: `You have ${current}.`,
+      detail: notes,
       buttons: asset ? ['Install and restart', 'Later', 'Skip this version'] : [download_ ? 'Download' : 'Open release page', 'Later', 'Skip this version'],
       defaultId: 0, cancelId: 1,
     });
-    if (r.response === 2) { settings.skipVersion = version; saveSettings(); return; }
-    if (r.response !== 0) return;
+    if (choice === 2) { settings.skipVersion = version; saveSettings(); return; }
+    if (choice !== 0) return;
     if (!asset) { shell.openExternal(download_ ? download_.browser_download_url : rel.html_url); return; }
 
     const dest = path.join(app.getPath('temp'), asset.name);
@@ -101,7 +102,7 @@ async function checkForUpdates(win, { silent, settings, saveSettings }) {
     app.exit(0);
   } catch (err) {
     send(null, null);
-    if (!silent) dialog.showMessageBox(win, { type: 'warning', title: 'Meshwerk', message: 'Could not check for updates.', detail: String(err.message || err) });
+    if (!silent) say({ title: 'Couldn\'t check for updates', message: String(err.message || err), buttons: ['OK'] });
   }
 }
 

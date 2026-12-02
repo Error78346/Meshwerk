@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('forge', {
   closeNow: () => ipcRenderer.send('app:close-now'),
   onOpenPath: (cb) => ipcRenderer.on('app:open-path', (_e, p) => cb(p)),
   onSaveAndClose: (cb) => ipcRenderer.on('app:save-and-close', () => cb()),
+  onAsk: (cb) => ipcRenderer.on('app:ask', (_e, req) => cb(req)),
+  answerAsk: (id, index) => ipcRenderer.send('app:ask-reply', id, index),
   version: () => ipcRenderer.invoke('app:version'),
   checkUpdates: () => ipcRenderer.invoke('update:check'),
   onUpdateProgress: (cb) => ipcRenderer.on('update:progress', (_e, label, p) => cb(label, p)),
