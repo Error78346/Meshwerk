@@ -534,6 +534,12 @@ transform.addEventListener('objectChange', () => {
     pivot.position.y = Math.round(pivot.position.y / state.snap) * state.snap;
     pivot.updateMatrixWorld(true);
   }
+  // lock on: any scale handle scales evenly (use whichever axis moved the most)
+  if (state.mode === 'scale' && state.lockRatio) {
+    const sc = pivot.scale;
+    const f = [sc.x, sc.y, sc.z].reduce((best, v) => (Math.abs(v - 1) > Math.abs(best - 1) ? v : best), 1);
+    if (sc.x !== f || sc.y !== f || sc.z !== f) { sc.set(f, f, f); pivot.updateMatrixWorld(true); }
+  }
   const delta = pivot.matrixWorld.clone().multiply(drag.inv0);
   for (const s of drag.starts) {
     const M = delta.clone().multiply(s.M);
@@ -1979,4 +1985,4 @@ initPrintPanel({
 });
 initPrinterPage({ api, toast, openPrinterSetup, printVia, printControl, printerInfo, refreshRibbon: () => { if (currentTab === 'printer') buildRibbon(); } });
 window.addEventListener('meshwerk-mode', (e) => { showPrintPanel(e.detail === 'slice'); showPrinterPage(e.detail === 'print'); });
-Object.assign(window.__forge, { slicePrint, printNow, saveSliced, openPrinterSetup });
+Object.assign(window.__forge, { slicePrint, printNow, saveSliced, openPrinterSetup, transform, pivot, setMode });
