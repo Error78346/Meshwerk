@@ -1842,14 +1842,14 @@ function field(label, html, init) {
 function buildRibbon() {
   const r = $('#ribbon'); r.replaceChildren(...TABS[currentTab]());
 }
-// Top row: Edit / Slice / Print. Edit has its own row of tabs (Insert, Object, Modify, …).
+// Top row: Edit / Slice / Print / Help. Edit has its own row of tabs (Insert, Object, Modify, …).
 let uiMode = 'edit', lastEditTab = 'insert';
 document.body.classList.add('mode-edit');
 function setUiMode(mode) {
   uiMode = mode;
-  for (const m of ['edit', 'slice', 'print']) document.body.classList.toggle('mode-' + m, m === mode);
+  for (const m of ['edit', 'slice', 'print', 'help']) document.body.classList.toggle('mode-' + m, m === mode);
   document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('active', x.dataset.mode === mode));
-  currentTab = mode === 'edit' ? lastEditTab : mode === 'slice' ? 'slice' : 'printer';
+  currentTab = { edit: lastEditTab, slice: 'slice', print: 'printer', help: 'help' }[mode];
   if (mode !== 'edit' && state.tool) setTool(null);
   buildRibbon();
   window.dispatchEvent(new CustomEvent('meshwerk-mode', { detail: mode }));
