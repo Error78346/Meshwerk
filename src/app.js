@@ -617,8 +617,9 @@ function finishTransform(starts, delta, mode = 'other') {
       m.position.copy(pos); m.quaternion.copy(quat); m.scale.copy(scl);
       m.updateMatrixWorld(true);
     }
+    // moves never snap back: an object may sit below the plate while you edit (e.g. to cut it there).
+    // rotate/scale keep a plate-resting object on the plate, if "Keep objects on plate" is on
     if (mode !== 'translate' && state.keepOnPlate && s.onPlate) dropToPlate([m]);
-    else { const b = worldBox([m]); if (b.min.z < 0) { m.position.z -= b.min.z; m.updateMatrixWorld(true); } }
   }
   updateGizmo();
   refreshAll();
@@ -1887,7 +1888,7 @@ function refreshSizeFields() {
   if (drag) selBox.box.copy(b);
   sizeInputs.forEach((inp, i) => { if (document.activeElement !== inp) inp.value = s.getComponent(i).toFixed(2); });
   const lift = $('#liftZ');
-  if (lift && document.activeElement !== lift) lift.value = Math.max(0, b.min.z).toFixed(2);
+  if (lift && document.activeElement !== lift) lift.value = (Math.abs(b.min.z) < 0.005 ? 0 : b.min.z).toFixed(2);
 }
 // Lift: height of the selection's bottom above the plate (type a value, or PgUp / PgDn)
 function liftBy(dz) {
@@ -1899,7 +1900,7 @@ function liftBy(dz) {
   const commit = () => {
     if (!state.selection.length) return;
     const v = parseFloat(lift.value);
-    if (!(v >= 0)) { refreshSizeFields(); return; }
+    if (!Number.isFinite(v)) { refreshSizeFields(); return; }
     liftBy(v - worldBox(state.selection).min.z);
   };
   lift.addEventListener('change', commit);
