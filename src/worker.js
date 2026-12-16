@@ -1,7 +1,7 @@
 // Meshwerk compute worker. The app runs one of these per CPU core and splits
 // heavy jobs across them; every result comes back centred with its BVH built,
 // so the UI thread never does any O(triangles) work.
-import { BufferGeometry, BufferAttribute, Matrix4, BoxGeometry, Box3, Vector3 } from 'three';
+import { BufferGeometry, BufferAttribute, Matrix4, BoxGeometry, Box3, Vector3, Quaternion } from 'three';
 import { Brush, Evaluator, ADDITION, SUBTRACTION, INTERSECTION } from 'three-bvh-csg';
 import { MeshBVH } from 'three-mesh-bvh';
 import { mergeVertices, mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -95,17 +95,24 @@ function worldGeometry(brush) {
 }
 
 // ---------- Split: one side per job (top and bottom run on two cores) ----------
-function split({ item, z, part }) {
+// the cut plane: `point` + `normal` (any angle), or just `z` for a flat cut. "top" = the side the normal points to.
+function split({ item, z, point, normal, part }) {
   progress(0.05);
   const src = brushFrom(item);
   const box = new Box3().setFromBufferAttribute(src.geometry.attributes.position).applyMatrix4(src.matrixWorld);
   const size = new Vector3(); box.getSize(size);
   const big = Math.max(size.x, size.y, size.z) * 4 + 100;
   const center = new Vector3(); box.getCenter(center);
+  const n = normal ? new Vector3().fromArray(normal).normalize() : new Vector3(0, 0, 1);
+  const at = point ? new Vector3().fromArray(point) : new Vector3(center.x, center.y, z);
+  // centre the cutter on the object's centre projected onto the plane, so it always covers it, whatever the angle
+  at.copy(center.clone().sub(n.clone().multiplyScalar(n.dot(center.clone().sub(at)))));
   const cutterGeo = new BoxGeometry(big, big, big);
   cutterGeo.deleteAttribute('uv');
+  // bake the tilt into the cutter's vertices (a rotated brush matrix comes back rotated in the result)
+  const q = new Quaternion().setFromUnitVectors(new Vector3(0, 0, 1), n);
+  cutterGeo.applyMatrix4(new Matrix4().compose(at.clone().add(n.clone().multiplyScalar(big / 2)), q, new Vector3(1, 1, 1)));
   const cutter = new Brush(cutterGeo);
-  cutter.position.set(center.x, center.y, z + big / 2);
   cutter.updateMatrixWorld(true);
   progress(0.3);
   const res = evaluator.evaluate(src, cutter, part === 'top' ? INTERSECTION : SUBTRACTION);

@@ -220,6 +220,11 @@ scene.add(selBox);
 const splitPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: ACCENT, transparent: true, opacity: 0.28, side: THREE.DoubleSide, depthWrite: false }));
 splitPlane.visible = false; splitPlane.renderOrder = 5;
 scene.add(splitPlane);
+// arrow on the split plane: points to "side 1" (the top, for a flat cut)
+const splitArrow = new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(), 10, ACCENT);
+splitArrow.visible = false; splitArrow.renderOrder = 6;
+splitArrow.traverse((o) => { if (o.material) { o.material.depthTest = false; o.material.transparent = true; } });
+scene.add(splitArrow);
 
 // ====================================================================
 // Worker jobs + busy UI (hammer + anvil)
@@ -876,8 +881,12 @@ async function reduceCsg(op, items, label, final) {
   return level[0];
 }
 
-async function doSplit(z, keep) {
+// cut: a number (flat cut at that height) or { point:[x,y,z], normal:[x,y,z] } for a plane at any angle
+async function doSplit(cut, keep) {
   const m = state.selection[0];
+  const plane = typeof cut === 'number' ? { z: cut } : cut;
+  const n = new THREE.Vector3().fromArray(plane.normal || [0, 0, 1]).normalize();
+  const flatish = Math.abs(n.z) > 0.7;
   await busy('Splitting', async () => {
     try {
       // top and bottom are cut at the same time on two cores
@@ -885,17 +894,22 @@ async function doSplit(z, keep) {
       const tr = tracker(`Splitting on ${sides.length} core${sides.length > 1 ? 's' : ''}`, sides.length);
       const parts = (await Promise.all(sides.map((part, i) => {
         const item = localItem(m);
-        return job('split', { item, z, part }, itemTransfers([item]), tr(i));
+        return job('split', { item, ...plane, part }, itemTransfers([item]), tr(i));
       }))).flat();
       if (!parts.length) throw new Error('The cut plane does not pass through the object.');
       pushUndo();
-      const made = parts.map((p) => createObject(geometryFromArrays(p), { name: `${m.name} (${p.part})`, color: m.userData.color, keepWorld: true }));
+      const label = (part) => flatish === (n.z > 0) ? part : (part === 'top' ? 'bottom' : 'top');
+      const made = parts.map((p) => {
+        const x = createObject(geometryFromArrays(p), { name: `${m.name} (${flatish ? label(p.part) : p.part === 'top' ? 'side 1' : 'side 2'})`, color: m.userData.color, keepWorld: true });
+        x.userData.splitSide = p.part; return x;
+      });
       for (const x of made) inherit(x, m);
       removeObjects([m]);
       addObjects(made, { place: false });
-      // separate the halves a little so you can see the cut
-      const top = made.find((x) => x.name.endsWith('(top)'));
-      if (top && made.length === 2) { top.position.z += 4; top.updateMatrixWorld(true); }
+      // separate the halves a little (along the cut's normal) so you can see the cut
+      const front = made.find((x) => x.userData.splitSide === 'top');
+      if (front && made.length === 2) { front.position.add(n.clone().multiplyScalar(4)); front.updateMatrixWorld(true); }
+      for (const x of made) delete x.userData.splitSide;
       if (keep !== 'both' || state.keepOnPlate) dropToPlate(made);
       updateGizmo(); refreshAll();
       toast(`Split into ${made.length} part${made.length > 1 ? 's' : ''}`);
@@ -969,7 +983,7 @@ function paint(hex) {
 const panel = $('#toolpanel');
 function setTool(t) {
   state.tool = t;
-  splitPlane.visible = false;
+  splitPlane.visible = splitArrow.visible = false;
   panel.classList.toggle('hidden', !t || t === 'layflat');
   renderer.domElement.style.cursor = t === 'layflat' ? 'crosshair' : '';
   if (t === 'layflat') toast('Click the face that should sit on the plate (Esc to cancel)');
@@ -985,27 +999,54 @@ function openSplit() {
   setSelection([m]);
   setTool('split');
   const b = worldBox([m]);
-  const s = new THREE.Vector3(); b.getSize(s);
-  let z = (b.min.z + b.max.z) / 2, keep = 'both';
+  const c = new THREE.Vector3(); b.getCenter(c);
+  const r = Math.max(b.getBoundingSphere(new THREE.Sphere()).radius, 1);
+  // the plane: tilt around X (front/back) and Y (left/right), then slide it along its normal
+  let tx = 0, ty = 0, off = 0, keep = 'both';
+  const normal = () => new THREE.Vector3(0, 0, 1).applyEuler(new THREE.Euler(THREE.MathUtils.degToRad(tx), THREE.MathUtils.degToRad(ty), 0, 'XYZ')).normalize();
+  const flat = () => Math.abs(normal().z) > 0.7;
   const place = () => {
-    const c = new THREE.Vector3(); b.getCenter(c);
-    splitPlane.position.set(c.x, c.y, z); splitPlane.scale.set(s.x * 1.3 + 10, s.y * 1.3 + 10, 1);
-    splitPlane.visible = true; requestRender();
+    const n = normal();
+    splitPlane.position.copy(c).add(n.clone().multiplyScalar(off));
+    splitPlane.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+    splitPlane.scale.set(r * 2.4 + 10, r * 2.4 + 10, 1);
+    splitPlane.visible = true;
+    splitArrow.position.copy(splitPlane.position); splitArrow.setDirection(n); splitArrow.setLength(r * 0.6 + 5, (r * 0.6 + 5) * 0.25, (r * 0.6 + 5) * 0.12);
+    splitArrow.visible = true;
+    // keep buttons say Top/Bottom for a flat-ish cut, Side 1/Side 2 (1 = the arrow's side) for a steep one
+    const [t1, t2] = flat() ? ['Top', 'Bottom'] : ['Side 1 (arrow)', 'Side 2'];
+    $('#spK [data-k=top]').textContent = t1; $('#spK [data-k=bottom]').textContent = t2;
+    $('#spZ').textContent = off.toFixed(2); $('#spTX').textContent = tx; $('#spTY').textContent = ty;
+    requestRender();
   };
   panel.innerHTML = `<h3>Split</h3>
-    <label>Cut height: <b id="spZ"></b> mm</label>
-    <input id="spR" type="range" min="${b.min.z}" max="${b.max.z}" step="${Math.max(0.01, s.z / 500)}" value="${z}">
+    <label>Tilt front/back: <b id="spTX"></b>°</label>
+    <input id="spRX" type="range" min="-90" max="90" step="1" value="0">
+    <label>Tilt left/right: <b id="spTY"></b>°</label>
+    <input id="spRY" type="range" min="-90" max="90" step="1" value="0">
+    <div class="seg" id="spP"><button data-p="0,0" class="on" title="Horizontal cut">Flat</button><button data-p="90,0" title="Upright, cuts front from back">Front</button><button data-p="0,90" title="Upright, cuts left from right">Side</button><button data-p="45,0" title="45° front/back">45°</button></div>
+    <label>Position: <b id="spZ"></b> mm from the middle</label>
+    <input id="spR" type="range" min="${-r}" max="${r}" step="0.01" value="0">
     <label>Keep</label>
     <div class="seg" id="spK"><button data-k="both" class="on">Both</button><button data-k="top">Top</button><button data-k="bottom">Bottom</button></div>
     <div class="row"><button class="btn" id="spC">Cancel</button><button class="btn primary" id="spGo">Split</button></div>
-    <div class="note">Cuts the object with a horizontal plane. Rotate the object first to cut at an angle.</div>`;
-  const zl = $('#spZ'); zl.textContent = z.toFixed(2);
-  $('#spR').oninput = (e) => { z = +e.target.value; zl.textContent = z.toFixed(2); place(); };
+    <div class="note">Tilt the plane to cut at any angle; the arrow shows side 1.</div>`;
+  const syncPresets = () => panel.querySelectorAll('#spP button').forEach((x) => x.classList.toggle('on', x.dataset.p === `${tx},${ty}`));
+  $('#spRX').oninput = (e) => { tx = +e.target.value; syncPresets(); place(); };
+  $('#spRY').oninput = (e) => { ty = +e.target.value; syncPresets(); place(); };
+  panel.querySelectorAll('#spP button').forEach((bt) => bt.onclick = () => {
+    [tx, ty] = bt.dataset.p.split(',').map(Number); $('#spRX').value = tx; $('#spRY').value = ty; syncPresets(); place();
+  });
+  $('#spR').oninput = (e) => { off = +e.target.value; place(); };
   panel.querySelectorAll('#spK button').forEach((bt) => bt.onclick = () => {
     keep = bt.dataset.k; panel.querySelectorAll('#spK button').forEach((x) => x.classList.toggle('on', x === bt));
   });
   $('#spC').onclick = () => setTool(null);
-  $('#spGo').onclick = () => { setTool(null); doSplit(z, keep); };
+  $('#spGo').onclick = () => {
+    const n = normal(), p = c.clone().add(n.clone().multiplyScalar(off));
+    setTool(null);
+    doSplit({ point: p.toArray(), normal: n.toArray() }, keep);
+  };
   place();
 }
 
@@ -1623,15 +1664,15 @@ async function makeThumbnail() {
     cam.near = Math.max(0.5, dist / 2000); cam.far = dist + r * 4; cam.updateProjectionMatrix(); // huge models (e.g. a 349 m city area)
     cam.lookAt(c);
     const light = keyLight.clone(); cam.add(light); scene.add(cam);
-    const vis = [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible];
-    plateGroup.visible = selBox.visible = gizmo.visible = splitPlane.visible = false;
+    const vis = [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible];
+    plateGroup.visible = selBox.visible = gizmo.visible = splitPlane.visible = splitArrow.visible = false;
     for (const m of state.selection) setEmissive(m, 0);
     renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear();
     renderer.render(scene, cam);
     const px = new Uint8Array(size * size * 4);
     renderer.readRenderTargetPixels(rt, 0, 0, size, size, px);
     renderer.setRenderTarget(null);
-    [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible] = vis;
+    [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible] = vis;
     for (const m of state.selection) setEmissive(m, 0x0b3d1c);
     scene.remove(cam); rt.dispose();
     const canvas = new OffscreenCanvas(size, size);
