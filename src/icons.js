@@ -28,6 +28,7 @@ export const ICONS = {
   selectAll: s('<rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 2"/><path d="M8 12l3 3 5-6"/>'),
   split: s('<path d="M2 12h20" stroke-dasharray="3 2"/><path d="M6 10V4h12v6M6 14v6h12v-6"/>'),
   simplify: s('<path d="M3 19L9 7l4 7 3-4 5 9z"/><circle cx="9" cy="7" r="1.5"/><circle cx="16" cy="10" r="1.5"/>'),
+  extrude: s('<rect x="6" y="3" width="12" height="6" rx="1"/><path d="M8 9v8M16 9v8M12 11v7M9.5 15.5L12 18l2.5-2.5M3 21h18"/>'),
   repair: s('<path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-.6-.6-2.4z"/>'),
   hollow: s('<rect x="3" y="3" width="18" height="18" rx="2"/><rect x="7" y="7" width="10" height="10" rx="1" stroke-dasharray="2 2"/>'),
   rotate: s('<path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 3v5h-5"/>'),

@@ -667,6 +667,27 @@ function rayToZPlane(ev, z) {
   return raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -z), p) ? p : null;
 }
 
+// middle click (no drag) on an object: move it to the middle of the plate (X 0, Y 0; height stays).
+// on a selected object it centres the whole selection as one group. Middle drag still orbits.
+let midDown = null;
+viewport.addEventListener('pointerdown', (ev) => {
+  if (ev.button === 1 && ev.target === renderer.domElement) midDown = { x: ev.clientX, y: ev.clientY, t: performance.now() };
+}, true);
+window.addEventListener('pointerup', (ev) => {
+  if (ev.button !== 1 || !midDown) return;
+  const d = midDown; midDown = null;
+  if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 4 || performance.now() - d.t > 600 || state.busy || state.tool === 'layflat') return;
+  const hit = pick(ev); if (!hit) return;
+  const group = state.selection.includes(hit.object) ? state.selection.slice() : [hit.object];
+  if (group !== state.selection) setSelection(group);
+  centerOnPlate(group);
+});
+function centerOnPlate(meshes) {
+  const c = new THREE.Vector3(); worldBox(meshes).getCenter(c);
+  if (Math.abs(c.x) < 1e-6 && Math.abs(c.y) < 1e-6) return;
+  applyDelta(new THREE.Matrix4().makeTranslation(-c.x, -c.y, 0), meshes, 'translate');
+}
+
 let down = null;
 viewport.addEventListener('pointerdown', (ev) => {
   if (ev.target !== renderer.domElement || state.busy) return;
@@ -957,6 +978,102 @@ async function doRepair() {
     await perObject(targets, 'repair', {}, `Repairing ${targets.length} object${targets.length > 1 ? 's' : ''}`, (m, r) =>
       toast(r.removed ? `${m.name}: removed ${r.removed.toLocaleString()} bad triangles` : `${m.name}: no problems found`));
     updateGizmo(); refreshAll();
+  });
+}
+
+// Extrude down: fill from the object's underside straight down to the plate (like 3D Builder).
+// The lowest downward-facing triangles (nothing of the object below them) are replaced by
+// walls down to the plate plus a copy of them flattened onto the plate: a closed mesh, no CSG needed.
+function extrudeDownGeometry(m) {
+  m.updateMatrixWorld(true);
+  const src = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
+  const P = src.attributes.position;
+  const n = P.count, W = new Float32Array(n * 3);
+  const v = new THREE.Vector3();
+  for (let i = 0; i < n; i++) { v.fromBufferAttribute(P, i).applyMatrix4(m.matrixWorld); W[i * 3] = v.x; W[i * 3 + 1] = v.y; W[i * 3 + 2] = v.z; }
+  if (m.matrixWorld.determinant() < 0) for (let t = 0; t < n; t += 3) for (let k = 0; k < 3; k++) { const a = W[(t + 1) * 3 + k]; W[(t + 1) * 3 + k] = W[(t + 2) * 3 + k]; W[(t + 2) * 3 + k] = a; }
+  const box = new THREE.Box3(); box.setFromArray(W);
+  const size = box.getSize(new THREE.Vector3());
+  const eps = Math.max(1e-4, size.length() * 1e-6);
+  const base = Math.min(0, box.min.z);
+  // which triangles face down and have nothing of the object underneath them
+  const tris = n / 3, down = new Uint8Array(tris);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), nrm = new THREE.Vector3();
+  const rc = new THREE.Raycaster(); rc.firstHitOnly = true;
+  const inv = m.matrixWorld.clone().invert();
+  const dirLocal = new THREE.Vector3(0, 0, -1).transformDirection(inv);
+  const saved = m.material; m.material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }); // hit faces from either side
+  let count = 0;
+  for (let t = 0; t < tris; t++) {
+    a.fromArray(W, t * 9); b.fromArray(W, t * 9 + 3); c.fromArray(W, t * 9 + 6);
+    nrm.subVectors(c, b).cross(a.clone().sub(b)).normalize();
+    if (!(nrm.z < -0.02)) continue;
+    if (a.z - base < eps && b.z - base < eps && c.z - base < eps) continue; // already on the plate
+    const o = a.clone().add(b).add(c).divideScalar(3); o.z -= eps * 10;
+    // cast in the object's own frame (BVH lives there)
+    rc.ray.origin.copy(o).applyMatrix4(inv); rc.ray.direction.copy(dirLocal);
+    rc.far = Infinity;
+    const hits = []; m.raycast(rc, hits);
+    if (hits.some((h) => h.point.z > base + eps)) continue; // something of the object below: not the underside
+    down[t] = 1; count++;
+  }
+  m.material = saved;
+  if (!count) return null;
+  // weld positions to find the outline of the underside
+  const key = (i) => `${Math.round(W[i * 3] / eps)},${Math.round(W[i * 3 + 1] / eps)},${Math.round(W[i * 3 + 2] / eps)}`;
+  const edges = new Set();
+  for (let t = 0; t < tris; t++) if (down[t]) for (let k = 0; k < 3; k++) edges.add(key(t * 3 + k) + '|' + key(t * 3 + (k + 1) % 3));
+  const out = [];
+  const push = (x, y, z) => out.push(x, y, z);
+  const tri = (p, q, r) => {
+    // skip zero-area triangles (wall ends that already touch the plate)
+    const ux = q[0] - p[0], uy = q[1] - p[1], uz = q[2] - p[2], vx = r[0] - p[0], vy = r[1] - p[1], vz = r[2] - p[2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    if (cx * cx + cy * cy + cz * cz < 1e-18) return;
+    push(...p); push(...q); push(...r);
+  };
+  const pt = (i) => [W[i * 3], W[i * 3 + 1], W[i * 3 + 2]];
+  const flat = (i) => [W[i * 3], W[i * 3 + 1], base];
+  for (let t = 0; t < tris; t++) {
+    const i0 = t * 3, i1 = i0 + 1, i2 = i0 + 2;
+    if (!down[t]) { push(...pt(i0)); push(...pt(i1)); push(...pt(i2)); continue; }
+    tri(flat(i0), flat(i1), flat(i2)); // the same triangle on the plate, still facing down
+    for (let k = 0; k < 3; k++) {
+      const p = i0 + k, q = i0 + (k + 1) % 3;
+      if (edges.has(key(q) + '|' + key(p))) continue; // inner edge of the underside
+      // wall down from the outline edge p→q
+      tri(pt(p), pt(q), flat(q));
+      tri(pt(p), flat(q), flat(p));
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
+  g.computeVertexNormals();
+  return { geometry: g, filled: count };
+}
+async function extrudeDown() {
+  if (!needSel()) return;
+  const targets = state.selection.slice();
+  await busy('Extruding down', async () => {
+    const done = [];
+    for (const m of targets) {
+      if (inlaysOf(m).length) { toast(`${m.name}: remove the bottom inlays first`, true); continue; }
+      const r = extrudeDownGeometry(m);
+      if (!r) { toast(`${m.name}: already sits flat on the plate`); continue; }
+      done.push([m, r]);
+    }
+    if (!done.length) return;
+    pushUndo();
+    const made = done.map(([m, r]) => {
+      const x = createObject(r.geometry, { name: m.name, color: m.userData.color, keepWorld: true });
+      inherit(x, m);
+      return x;
+    });
+    removeObjects(done.map(([m]) => m));
+    addObjects(made, { place: false });
+    setSelection(made);
+    updateGizmo(); refreshAll();
+    toast(made.length === 1 ? `${made[0].name}: extruded down to the plate` : `Extruded ${made.length} objects down to the plate`);
   });
 }
 
@@ -1766,6 +1883,7 @@ const TABS = {
     btn(ICONS.split, 'Split', openSplit, state.tool === 'split', state.selection.length !== 1),
     btn(ICONS.simplify, 'Simplify', openSimplify, state.tool === 'simplify', !state.selection.length),
     btn(ICONS.repair, 'Repair', doRepair, false, !state.selection.length),
+    btn(ICONS.extrude, 'Extrude down', extrudeDown, false, !state.selection.length),
     sep(),
     btn(ICONS.rotate, 'Rotate X 90°', () => rotate90('x'), false, !state.selection.length),
     btn(ICONS.rotate, 'Rotate Y 90°', () => rotate90('y'), false, !state.selection.length),
@@ -2084,9 +2202,11 @@ function showShortcuts() {
     'W / E / R  Move / Rotate / Scale',
     'Ctrl+M  Merge     End  Drop to plate     F  Zoom to selection',
     'Home  Home view   Arrow keys  Nudge 1 mm (Shift = 10 mm)',
+    'PgUp / PgDn  Lift / lower 1 mm (Shift = 10 mm)',
     '',
-    'Mouse: left-drag empty space = orbit, right-drag = pan, wheel = zoom,',
-    'drag an object = move it on the plate, Ctrl+click = multi-select.',
+    'Mouse: left-drag empty space or middle-drag = orbit, right-drag = pan, wheel = zoom,',
+    'drag an object = move it on the plate, Ctrl+click = multi-select,',
+    'middle-click an object = center it (or the whole selection) at X 0, Y 0.',
   ].join('\n'), ['OK']);
 }
 
@@ -2190,7 +2310,7 @@ initAddPanel({
   addResult: (r, name) => { pushUndo(); addObjects([createObject(geometryFromArrays(r), { name })]); },
   addGeometry: (g, name) => { pushUndo(); addObjects([createObject(g, { name })]); },
 });
-Object.assign(window.__forge, { openAdd, openLibrary, openImageOptions, liftBy });
+Object.assign(window.__forge, { openAdd, openLibrary, openImageOptions, liftBy, centerOnPlate, extrudeDown, cam: () => camera });
 
 // Edit › Bottom inlay: text / logos cut into the bottom in another filament (src/inlay.js)
 initInlay({
