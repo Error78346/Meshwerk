@@ -565,7 +565,8 @@ let altDown = false;
 window.addEventListener('keydown', (e) => { if (e.key === 'Alt') altDown = true; });
 window.addEventListener('keyup', (e) => { if (e.key === 'Alt') altDown = false; });
 window.addEventListener('blur', () => { altDown = false; });
-for (const t of ['pointerdown', 'pointermove', 'pointerup']) window.addEventListener(t, (e) => { altDown = e.altKey; }, true);
+let lastPointer = null;
+for (const t of ['pointerdown', 'pointermove', 'pointerup']) window.addEventListener(t, (e) => { altDown = e.altKey; lastPointer = { x: e.clientX, y: e.clientY }; }, true);
 const snapGuide = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: ACCENT, depthTest: false, transparent: true }));
 snapGuide.renderOrder = 7; snapGuide.visible = false; snapGuide.frustumCulled = false;
 scene.add(snapGuide);
@@ -627,7 +628,27 @@ transform.addEventListener('mouseDown', () => {
     starts: state.selection.map((m) => ({ m, M: m.matrixWorld.clone(), onPlate: Math.abs(worldBox([m]).min.z) < 0.01 })),
     box0: worldBox(state.selection), p0: pivot.position.clone(), targets: snapTargets(state.selection),
   };
+  drag.side = state.mode === 'scale' ? grabbedSide(transform.axis) : null;
 });
+// Scale handle on one axis: which end did you grab? The opposite face then stays put, so only the side
+// you pull grows (hold Alt to stretch both sides from the middle).
+function grabbedSide(axis) {
+  if (!['X', 'Y', 'Z'].includes(axis)) return null;
+  const ax = axis.toLowerCase();
+  const b = drag.box0;
+  let sign = 1;
+  if (lastPointer) {
+    const r = renderer.domElement.getBoundingClientRect();
+    const toScreen = (v) => { const p = v.clone().project(camera); return new THREE.Vector2((p.x + 1) / 2 * r.width + r.left, (1 - p.y) / 2 * r.height + r.top); };
+    const c = drag.p0.clone();
+    const dir = new THREE.Vector3(); dir[ax] = 1;
+    const sc = toScreen(c), sa = toScreen(c.clone().add(dir.multiplyScalar(Math.max(1, b.getSize(new THREE.Vector3())[ax])))).sub(sc);
+    const sp = new THREE.Vector2(lastPointer.x, lastPointer.y).sub(sc);
+    if (sa.lengthSq() > 1e-6 && sp.dot(sa) < 0) sign = -1;
+  }
+  // grabbed the + end: keep the min face; grabbed the − end: keep the max face
+  return { ax, anchor: sign > 0 ? b.min[ax] : b.max[ax] };
+}
 transform.addEventListener('objectChange', () => {
   if (!drag) return;
   pivot.updateMatrixWorld(true);
@@ -647,6 +668,17 @@ transform.addEventListener('objectChange', () => {
     const sc = pivot.scale;
     const f = [sc.x, sc.y, sc.z].reduce((best, v) => (Math.abs(v - 1) > Math.abs(best - 1) ? v : best), 1);
     if (sc.x !== f || sc.y !== f || sc.z !== f) { sc.set(f, f, f); pivot.updateMatrixWorld(true); }
+  }
+  // one-sided stretch: move the pivot so the far face (and the bottom) stay where they were
+  if (state.mode === 'scale' && drag.side && !altDown) {
+    const { ax, anchor } = drag.side;
+    const keep = (a, at) => { pivot.position[a] = drag.p0[a] + (1 - pivot.scale[a]) * (at - drag.p0[a]); };
+    pivot.position.copy(drag.p0);
+    keep(ax, anchor);
+    if (ax !== 'z' && pivot.scale.z !== 1) keep('z', drag.box0.min.z); // locked: grows up, not into the plate
+    pivot.updateMatrixWorld(true);
+  } else if (state.mode === 'scale' && drag.side) {
+    pivot.position.copy(drag.p0); pivot.updateMatrixWorld(true);
   }
   const delta = pivot.matrixWorld.clone().multiply(drag.inv0);
   for (const s of drag.starts) {
@@ -2363,6 +2395,7 @@ function showShortcuts() {
     'drag an object = move it on the plate, Ctrl+click = multi-select,',
     'middle-click an object = center it (or the whole selection) at X 0, Y 0.',
     'Moving snaps to nearby objects (Modify › Snap to objects); hold Alt to move freely.',
+    'Scale handles stretch only the side you pull; hold Alt to stretch both sides.',
   ].join('\n'), ['OK']);
 }
 
