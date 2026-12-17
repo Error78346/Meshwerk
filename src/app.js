@@ -86,7 +86,7 @@ controls.screenSpacePanning = true;
 controls.addEventListener('change', () => { syncOrtho(); requestRender(); });
 
 const transform = new TransformControls(persp, renderer.domElement);
-transform.setSize(0.9);
+transform.setSize(0.9); // normal size; fitGizmo() shrinks it near the edges of the view
 const gizmo = transform.getHelper();
 scene.add(gizmo);
 const pivot = new THREE.Object3D();
@@ -96,7 +96,44 @@ let renderQueued = false;
 function requestRender() {
   if (renderQueued) return;
   renderQueued = true;
-  requestAnimationFrame(() => { renderQueued = false; updateFloor(); renderer.render(scene, camera); });
+  requestAnimationFrame(() => { renderQueued = false; updateFloor(); fitGizmo(); renderer.render(scene, camera); });
+}
+// Keep the arrows / rings / handles inside the view: near an edge the gizmo shrinks (down to about a sixth)
+// just enough to fit, and grows back to normal when there's room again.
+const GIZMO_SIZE = 0.9, GIZMO_MIN = 0.15;
+const _gz = { v: new THREE.Vector3(), b: new THREE.Box3() };
+function fitGizmo() {
+  const g = transform._gizmo;
+  if (!g || !transform.object || !gizmo.visible) return;
+  const mode = g.gizmo[transform.mode];
+  if (!mode) return;
+  g.updateMatrixWorld(true);
+  const W = renderer.domElement.clientWidth, H = renderer.domElement.clientHeight;
+  if (!W || !H) return;
+  const toPx = (v) => { const p = v.clone().project(camera); return [(p.x + 1) / 2 * W, (1 - p.y) / 2 * H, p.z]; };
+  const [cx, cy, cz] = toPx(transform.object.getWorldPosition(_gz.v));
+  if (cz > 1 || cz < -1) return; // centre is behind the camera: nothing sensible to fit
+  // screen rectangle of the handles that are showing now
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  mode.traverseVisible((o) => {
+    if (!o.geometry) return;
+    if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+    const bb = _gz.b.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+    for (let i = 0; i < 8; i++) {
+      const [x, y] = toPx(new THREE.Vector3(i & 1 ? bb.max.x : bb.min.x, i & 2 ? bb.max.y : bb.min.y, i & 4 ? bb.max.z : bb.min.z));
+      if (x < minX) minX = x; if (x > maxX) maxX = x; if (y < minY) minY = y; if (y > maxY) maxY = y;
+    }
+  });
+  if (!Number.isFinite(minX)) return;
+  // room from the centre to each edge (the bottom bar covers ~70 px at the bottom)
+  const pad = 10;
+  const room = [cx - pad, W - pad - cx, cy - pad, H - 72 - cy];
+  const need = [cx - minX, maxX - cx, cy - minY, maxY - cy];
+  let fit = Infinity;
+  for (let i = 0; i < 4; i++) if (need[i] > 1) fit = Math.min(fit, room[i] / need[i]);
+  if (!Number.isFinite(fit)) return;
+  const want = Math.min(GIZMO_SIZE, Math.max(GIZMO_MIN, transform.size * fit));
+  if (Math.abs(want - transform.size) > 0.005) transform.size = want; // fires 'change' → one more frame
 }
 transform.addEventListener('change', requestRender);
 transform.addEventListener('dragging-changed', (e) => { controls.enabled = !e.value; });
@@ -2500,7 +2537,7 @@ initAddPanel({
   addResult: (r, name) => { pushUndo(); addObjects([createObject(geometryFromArrays(r), { name })]); },
   addGeometry: (g, name) => { pushUndo(); addObjects([createObject(g, { name })]); },
 });
-Object.assign(window.__forge, { openAdd, openLibrary, openImageOptions, liftBy, centerOnPlate, extrudeDown, cam: () => camera });
+Object.assign(window.__forge, { openAdd, openLibrary, openImageOptions, liftBy, centerOnPlate, extrudeDown, cam: () => camera, controls });
 
 // Edit › Bottom inlay: text / logos cut into the bottom in another filament (src/inlay.js)
 initInlay({
