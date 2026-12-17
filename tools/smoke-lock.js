@@ -25,6 +25,7 @@ app.on('browser-window-created', (_e, win) => {
         const dragX = (m) => { F.setSelection([m]); F.setMode('scale'); F.transform.dispatchEvent({ type: 'mouseDown' }); F.pivot.scale.set(2, 1, 1); F.pivot.updateMatrixWorld(true); F.transform.dispatchEvent({ type: 'objectChange' }); F.transform.dispatchEvent({ type: 'mouseUp' }); };
         const r = {};
         F.insertShape('cube'); let m = F.state.objects.at(-1); F.setSelection([m]);
+        F.setMode('scale'); // the boxes show size only in Scale (Move = position, Rotate = angles)
         lock(true); box(0, 40); r.boxLocked = size(m) + '  (want 40 x 40 x 40)';
         lock(false); box(1, 10); r.boxUnlocked = size(m) + '  (want 40 x 10 x 40)';
         F.insertShape('cube'); m = F.state.objects.at(-1);

@@ -47,6 +47,7 @@ const state = {
   showGrid: true,
   ortho: false,
   keepOnPlate: true,
+  snapObjects: true,      // moving objects snap to nearby objects (hold Alt to move freely)
   snap: 0,
   tool: null,             // 'split' | 'simplify' | 'text' | 'layflat' | null
   busy: false,
@@ -556,6 +557,66 @@ function updateGizmo() {
   requestRender();
 }
 
+// ---------- snap to other objects while moving ----------
+// The moving selection's box snaps to nearby objects: touching side by side (my max to its min),
+// flush edges (min to min, max to max), centres lined up, stacked on top; and its bottom to the plate.
+// Hold Alt to move freely. A green outline shows the face or line it snapped to.
+let altDown = false;
+window.addEventListener('keydown', (e) => { if (e.key === 'Alt') altDown = true; });
+window.addEventListener('keyup', (e) => { if (e.key === 'Alt') altDown = false; });
+window.addEventListener('blur', () => { altDown = false; });
+for (const t of ['pointerdown', 'pointermove', 'pointerup']) window.addEventListener(t, (e) => { altDown = e.altKey; }, true);
+const snapGuide = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: ACCENT, depthTest: false, transparent: true }));
+snapGuide.renderOrder = 7; snapGuide.visible = false; snapGuide.frustumCulled = false;
+scene.add(snapGuide);
+function snapTargets(moving) {
+  const skip = new Set(moving);
+  return state.objects.filter((o) => o.visible && !skip.has(o)).map((o) => worldBox([o]));
+}
+// how far (mm) counts as "close": about 10 screen pixels at the current zoom
+function snapReach() {
+  const dist = camera.position.distanceTo(controls.target);
+  const h = renderer.domElement.clientHeight || 800;
+  const perPx = camera.isPerspectiveCamera ? 2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / h : (camera.top - camera.bottom) / camera.zoom / h;
+  return Math.min(10, Math.max(0.2, perPx * 10));
+}
+// box = where the selection would be; axes = which axes may move ('xy' on the plate, or the gizmo's axes)
+// returns the correction to add, and draws the guide
+function objectSnap(box, targets, axes) {
+  snapGuide.visible = false;
+  if (!state.snapObjects || altDown || !targets.length) return new THREE.Vector3();
+  const reach = snapReach();
+  const out = new THREE.Vector3();
+  const lines = [];
+  const near = (t) => t.min.x - reach <= box.max.x && t.max.x + reach >= box.min.x && t.min.y - reach <= box.max.y && t.max.y + reach >= box.min.y && t.min.z - reach <= box.max.z && t.max.z + reach >= box.min.z;
+  const close = targets.filter(near);
+  for (const ax of ['x', 'y', 'z']) {
+    if (!axes.includes(ax)) continue;
+    let best = null;
+    const lo = box.min[ax], hi = box.max[ax], mid = (lo + hi) / 2;
+    const tryPair = (mine, theirs, t, kind) => { const d = theirs - mine; if (Math.abs(d) <= reach && (!best || Math.abs(d) < Math.abs(best.d) - 1e-9 || (Math.abs(Math.abs(d) - Math.abs(best.d)) < 1e-9 && kind < best.kind))) best = { d, at: theirs, t, kind }; };
+    for (const t of close) {
+      const tm = (t.min[ax] + t.max[ax]) / 2;
+      tryPair(hi, t.min[ax], t, 0); tryPair(lo, t.max[ax], t, 0); // touching
+      tryPair(lo, t.min[ax], t, 1); tryPair(hi, t.max[ax], t, 1); // flush
+      tryPair(mid, tm, t, 2); // centred
+    }
+    if (ax === 'z') tryPair(lo, 0, null, 0); // back onto the plate
+    if (!best) continue;
+    out[ax] = best.d;
+    // guide: the rectangle in the snapped plane covering both boxes
+    const u = new THREE.Box3().copy(box); u.min[ax] += best.d; u.max[ax] += best.d;
+    if (best.t) u.union(best.t);
+    const [p, q] = ['x', 'y', 'z'].filter((a) => a !== ax);
+    const corner = (pv, qv) => { const v = new THREE.Vector3(); v[ax] = best.at; v[p] = pv; v[q] = qv; return v; };
+    const c = [corner(u.min[p], u.min[q]), corner(u.max[p], u.min[q]), corner(u.max[p], u.max[q]), corner(u.min[p], u.max[q])];
+    for (let i = 0; i < 4; i++) lines.push(c[i], c[(i + 1) % 4]);
+  }
+  if (lines.length) { snapGuide.geometry.setFromPoints(lines); snapGuide.visible = true; }
+  return out;
+}
+function hideSnapGuide() { if (snapGuide.visible) { snapGuide.visible = false; requestRender(); } }
+
 // ---------- gizmo drag: apply pivot delta to all selected ----------
 let drag = null;
 transform.addEventListener('mouseDown', () => {
@@ -564,6 +625,7 @@ transform.addEventListener('mouseDown', () => {
   drag = {
     pivot0: pivot.matrixWorld.clone(), inv0: pivot.matrixWorld.clone().invert(),
     starts: state.selection.map((m) => ({ m, M: m.matrixWorld.clone(), onPlate: Math.abs(worldBox([m]).min.z) < 0.01 })),
+    box0: worldBox(state.selection), p0: pivot.position.clone(), targets: snapTargets(state.selection),
   };
 });
 transform.addEventListener('objectChange', () => {
@@ -573,6 +635,12 @@ transform.addEventListener('objectChange', () => {
     pivot.position.x = Math.round(pivot.position.x / state.snap) * state.snap;
     pivot.position.y = Math.round(pivot.position.y / state.snap) * state.snap;
     pivot.updateMatrixWorld(true);
+  }
+  if (state.mode === 'translate') {
+    const moved = pivot.position.clone().sub(drag.p0);
+    const axes = (transform.axis || 'XYZ').toLowerCase();
+    const fix = objectSnap(drag.box0.clone().translate(moved), drag.targets, axes);
+    if (fix.lengthSq()) { pivot.position.add(fix); pivot.updateMatrixWorld(true); }
   }
   // lock on: any scale handle scales evenly (use whichever axis moved the most)
   if (state.mode === 'scale' && state.lockRatio) {
@@ -597,6 +665,7 @@ function boxFromMatrices() {
   return b;
 }
 transform.addEventListener('mouseUp', () => {
+  hideSnapGuide();
   if (!drag) return;
   const delta = pivot.matrixWorld.clone().multiply(drag.inv0);
   finishTransform(drag.starts, delta, state.mode);
@@ -713,7 +782,7 @@ viewport.addEventListener('pointerdown', (ev) => {
     // start dragging selected objects along the plate
     controls.enabled = false;
     const start = rayToZPlane(ev, hit.point.z);
-    down.drag = { z: hit.point.z, start, orig: state.selection.map((o) => o.position.clone()), undoPushed: false };
+    down.drag = { z: hit.point.z, start, orig: state.selection.map((o) => o.position.clone()), undoPushed: false, box0: worldBox(state.selection), targets: snapTargets(state.selection) };
     renderer.domElement.setPointerCapture(ev.pointerId);
   }
 }, true);
@@ -727,12 +796,15 @@ viewport.addEventListener('pointermove', (ev) => {
     if (!d.undoPushed) { pushUndo(); d.undoPushed = true; }
     let dx = p.x - d.start.x, dy = p.y - d.start.y;
     if (state.snap) { dx = Math.round(dx / state.snap) * state.snap; dy = Math.round(dy / state.snap) * state.snap; }
+    const fix = objectSnap(d.box0.clone().translate(new THREE.Vector3(dx, dy, 0)), d.targets, 'xy');
+    dx += fix.x; dy += fix.y;
     state.selection.forEach((o, i) => { o.position.x = d.orig[i].x + dx; o.position.y = d.orig[i].y + dy; o.updateMatrixWorld(true); });
-    updateGizmo(); refreshSizeFields();
+    updateGizmo(); refreshSizeFields(); requestRender();
   }
 });
 
 window.addEventListener('pointerup', (ev) => {
+  hideSnapGuide();
   if (!down) { controls.enabled = true; return; }
   if (!down.gizmo && !down.moved && !down.hit && ev.target === renderer.domElement && state.tool !== 'layflat') setSelection([]);
   if (down.drag && down.drag.undoPushed) refreshAll();
@@ -1892,8 +1964,9 @@ const TABS = {
     field('Snap (mm)', `<select id="snapSel">${[0, 0.5, 1, 2, 5, 10].map((v) => `<option value="${v}" ${state.snap === v ? 'selected' : ''}>${v || 'Off'}</option>`).join('')}</select>`, (el) => {
       el.querySelector('select').onchange = (e) => { state.snap = +e.target.value; saveSettings(); };
     }),
-    field('Options', `<label class="rb-check"><input type="checkbox" id="kop" ${state.keepOnPlate ? 'checked' : ''}> Keep objects on plate</label>`, (el) => {
-      el.querySelector('input').onchange = (e) => { state.keepOnPlate = e.target.checked; saveSettings(); };
+    field('Options', `<label class="rb-check"><input type="checkbox" id="kop" ${state.keepOnPlate ? 'checked' : ''}> Keep objects on plate</label><label class="rb-check" title="While moving, edges and faces snap to nearby objects. Hold Alt to move freely."><input type="checkbox" id="snapObj" ${state.snapObjects ? 'checked' : ''}> Snap to objects</label>`, (el) => {
+      el.querySelector('#kop').onchange = (e) => { state.keepOnPlate = e.target.checked; saveSettings(); };
+      el.querySelector('#snapObj').onchange = (e) => { state.snapObjects = e.target.checked; saveSettings(); };
     }),
   ],
   paint: () => {
@@ -2031,6 +2104,7 @@ function setMode(mode) {
   document.querySelectorAll('#objbar .mode').forEach((x) => x.classList.toggle('active', x.dataset.mode === mode));
   $('#rotBtns').classList.toggle('hidden', mode !== 'rotate');
   transform.setMode(mode);
+  refreshSizeFields();
   requestRender();
 }
 document.querySelectorAll('#rotBtns button').forEach((b) => b.onclick = () => rotate90(b.dataset.rot));
@@ -2039,15 +2113,65 @@ $('#dropBtn').onclick = dropSel;
 $('#dupBtn').onclick = duplicate;
 $('#delBtn').onclick = deleteSel;
 
+// The three boxes follow the tool, like 3D Builder:
+//   Move   → X / Y = where the selection's middle is, Z = height of its bottom (mm)
+//   Rotate → Roll / Pitch / Yaw (degrees, of the first selected object)
+//   Scale  → X / Y / Z size (mm), with the lock
+// Drag sideways on a box to change it live; click to type a value.
 const sizeInputs = ['x', 'y', 'z'].map((a) => $('#size' + a.toUpperCase()));
+const DIM_LABELS = { translate: ['X', 'Y', 'Z'], rotate: ['Roll', 'Pitch', 'Yaw'], scale: ['X', 'Y', 'Z'] };
+const R2D = 180 / Math.PI;
+function eulerOf(m) {
+  return new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().extractRotation(m.matrixWorld), 'XYZ');
+}
+function fieldValues(b) {
+  const mode = state.mode;
+  if (mode === 'rotate') { const e = eulerOf(state.selection[0]); return [e.x * R2D, e.y * R2D, e.z * R2D].map((v) => (Math.abs(v) < 0.005 ? 0 : v)); }
+  if (mode === 'translate') { const c = new THREE.Vector3(); b.getCenter(c); return [c.x, c.y, b.min.z].map((v) => (Math.abs(v) < 0.005 ? 0 : v)); }
+  const s = new THREE.Vector3(); b.getSize(s); return s.toArray();
+}
 function refreshSizeFields() {
+  const bar = $('#objbar');
+  for (const m of ['translate', 'rotate', 'scale']) bar.classList.toggle('m-' + m, state.mode === m);
+  DIM_LABELS[state.mode].forEach((t, i) => { $(['#lblX', '#lblY', '#lblZ'][i]).textContent = t; });
+  $('#dimUnit').textContent = state.mode === 'rotate' ? '°' : 'mm';
   if (!state.selection.length) return;
   const b = drag ? boxFromMatrices() : worldBox(state.selection);
-  const s = new THREE.Vector3(); b.getSize(s);
   if (drag) selBox.box.copy(b);
-  sizeInputs.forEach((inp, i) => { if (document.activeElement !== inp) inp.value = s.getComponent(i).toFixed(2); });
+  const vals = fieldValues(b);
+  const digits = state.mode === 'rotate' ? 1 : 2;
+  sizeInputs.forEach((inp, i) => { if (document.activeElement !== inp) inp.value = (+vals[i].toFixed(digits)).toString(); });
   const lift = $('#liftZ');
   if (lift && document.activeElement !== lift) lift.value = (Math.abs(b.min.z) < 0.005 ? 0 : b.min.z).toFixed(2);
+}
+// set box i to v (no undo step: callers push one). Returns false if the value can't be used.
+function setField(i, v) {
+  if (!state.selection.length || !Number.isFinite(v)) return false;
+  const sel = state.selection;
+  const b = worldBox(sel);
+  const mode = state.mode;
+  const cur = fieldValues(b)[i];
+  if (Math.abs(v - cur) < 1e-6) return true;
+  let delta, how = 'other';
+  if (mode === 'translate') {
+    const t = [0, 0, 0]; t[i] = v - cur; delta = new THREE.Matrix4().makeTranslation(...t); how = 'translate';
+  } else if (mode === 'rotate') {
+    const m = sel[0];
+    const e = eulerOf(m); const want = [e.x, e.y, e.z]; want[i] = v / R2D;
+    const qNow = new THREE.Quaternion().setFromEuler(e);
+    const qWant = new THREE.Quaternion().setFromEuler(new THREE.Euler(want[0], want[1], want[2], 'XYZ'));
+    const dq = qWant.multiply(qNow.invert());
+    delta = aroundCenter(new THREE.Matrix4().makeRotationFromQuaternion(dq), sel);
+  } else {
+    if (!(v > 0.001)) return false;
+    const f = v / cur;
+    const S = state.lockRatio ? new THREE.Matrix4().makeScale(f, f, f)
+      : new THREE.Matrix4().makeScale(i === 0 ? f : 1, i === 1 ? f : 1, i === 2 ? f : 1);
+    delta = aroundCenter(S, sel, true);
+  }
+  const starts = sel.map((m) => ({ m, M: m.matrixWorld.clone(), onPlate: Math.abs(worldBox([m]).min.z) < 0.01 }));
+  finishTransform(starts, delta, how);
+  return true;
 }
 // Lift: height of the selection's bottom above the plate (type a value, or PgUp / PgDn)
 function liftBy(dz) {
@@ -2068,16 +2192,47 @@ function liftBy(dz) {
 sizeInputs.forEach((inp, i) => {
   const commit = () => {
     if (!state.selection.length) return;
-    const b = worldBox(state.selection); const s = new THREE.Vector3(); b.getSize(s);
-    const v = parseFloat(inp.value); const cur = s.getComponent(i);
-    if (!(v > 0) || Math.abs(v - cur) < 1e-6) { refreshSizeFields(); return; }
-    const f = v / cur;
-    const S = state.lockRatio ? new THREE.Matrix4().makeScale(f, f, f)
-      : new THREE.Matrix4().makeScale(i === 0 ? f : 1, i === 1 ? f : 1, i === 2 ? f : 1);
-    applyDelta(aroundCenter(S, state.selection, true));
+    const v = parseFloat(inp.value);
+    const cur = fieldValues(worldBox(state.selection))[i];
+    if (!Number.isFinite(v) || Math.abs(v - cur) < 1e-6 || (state.mode === 'scale' && !(v > 0))) { refreshSizeFields(); return; }
+    pushUndo();
+    setField(i, v);
   };
   inp.addEventListener('change', commit);
-  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { commit(); inp.blur(); } e.stopPropagation(); });
+  inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { commit(); inp.blur(); } if (e.key === 'Escape') { refreshSizeFields(); inp.blur(); } e.stopPropagation(); });
+  // drag sideways to scrub the value; a plain click puts the cursor in the box to type
+  let scrub = null;
+  inp.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || document.activeElement === inp || !state.selection.length) return;
+    e.preventDefault();
+    const start = parseFloat(inp.value);
+    const size = new THREE.Vector3(); worldBox(state.selection).getSize(size);
+    // how much one pixel is worth: fine near the start, Shift = 10× finer
+    const per = state.mode === 'rotate' ? 0.5 : state.mode === 'scale' ? Math.max(0.01, start * 0.004) : Math.max(0.05, Math.max(size.x, size.y, size.z) * 0.01);
+    scrub = { x: e.clientX, start, per, moved: false, undo: false };
+    inp.setPointerCapture(e.pointerId);
+  });
+  inp.addEventListener('pointermove', (e) => {
+    if (!scrub) return;
+    const dx = e.clientX - scrub.x;
+    if (!scrub.moved && Math.abs(dx) < 3) return;
+    scrub.moved = true; inp.classList.add('scrub');
+    if (!scrub.undo) { pushUndo(); scrub.undo = true; }
+    let v = scrub.start + dx * scrub.per * (e.shiftKey ? 0.1 : 1);
+    v = state.mode === 'rotate' ? Math.round(v * 10) / 10 : Math.round(v * 100) / 100;
+    if (state.mode === 'scale') v = Math.max(0.01, v);
+    setField(i, v);
+    inp.value = v;
+  });
+  const end = (e) => {
+    if (!scrub) return;
+    const s = scrub; scrub = null;
+    inp.classList.remove('scrub');
+    try { inp.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    if (!s.moved) { inp.focus(); inp.select(); } else refreshAll();
+  };
+  inp.addEventListener('pointerup', end);
+  inp.addEventListener('pointercancel', end);
 });
 
 function refreshUI() {
@@ -2207,6 +2362,7 @@ function showShortcuts() {
     'Mouse: left-drag empty space or middle-drag = orbit, right-drag = pan, wheel = zoom,',
     'drag an object = move it on the plate, Ctrl+click = multi-select,',
     'middle-click an object = center it (or the whole selection) at X 0, Y 0.',
+    'Moving snaps to nearby objects (Modify › Snap to objects); hold Alt to move freely.',
   ].join('\n'), ['OK']);
 }
 
@@ -2262,7 +2418,7 @@ window.addEventListener('drop', async (e) => {
 // Settings & startup
 // ====================================================================
 function saveSettings() {
-  api.setSettings({ plate: state.plate, snap: state.snap, keepOnPlate: state.keepOnPlate });
+  api.setSettings({ plate: state.plate, snap: state.snap, keepOnPlate: state.keepOnPlate, snapObjects: state.snapObjects });
 }
 
 api.onOpenPath(async (p) => {
@@ -2293,6 +2449,7 @@ if (api.platform === 'darwin') {
   if (s.plate) state.plate = s.plate;
   if (typeof s.snap === 'number') state.snap = s.snap;
   if (typeof s.keepOnPlate === 'boolean') state.keepOnPlate = s.keepOnPlate;
+  if (typeof s.snapObjects === 'boolean') state.snapObjects = s.snapObjects;
   buildPlate();
   homeView();
   resize();

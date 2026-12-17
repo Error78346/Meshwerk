@@ -85,6 +85,13 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round
 .dim { display: flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; margin: 0 3px; }
 .dim input { width: 70px; height: 28px; background: #151515; color: #fff; border: 1px solid #4a4a4a; border-radius: 3px; padding: 0 6px; font: inherit; }
 .dim input:focus { outline: none; border-color: var(--accent-hi); }
+/* drag sideways on a box to change its value (like 3D Builder); click to type */
+.dim input:not(:focus) { cursor: ew-resize; }
+.dim input.scrub { border-color: var(--accent); background: linear-gradient(0deg, color-mix(in srgb, var(--accent) 45%, transparent) 0 3px, #151515 3px); }
+.dimlbl { min-width: 10px; text-align: right; }
+#objbar.m-translate #liftWrap, #objbar:not(.m-scale) #lockBtn { display: none; }
+/* number boxes: no spinner arrows (dragging does that job) */
+.dim input::-webkit-outer-spin-button, .dim input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .unit { color: var(--muted); margin: 0 4px 0 2px; }
 
 #viewctl { right: 14px; bottom: 18px; display: flex; flex-direction: column; padding: 4px; gap: 2px; }
