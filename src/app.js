@@ -684,7 +684,20 @@ function grabbedSide(axis) {
     if (sa.lengthSq() > 1e-6 && sp.dot(sa) < 0) sign = -1;
   }
   // grabbed the + end: keep the min face; grabbed the − end: keep the max face
-  return { ax, anchor: sign > 0 ? b.min[ax] : b.max[ax] };
+  // a fixed plane through the start point that contains the axis and faces the camera: the mouse is
+  // measured on it, so the measurement doesn't drift as the object (and the gizmo) grows
+  const dirA = new THREE.Vector3(); dirA[ax] = 1;
+  const view = camera.getWorldDirection(new THREE.Vector3());
+  const n = view.clone().sub(dirA.clone().multiplyScalar(view.dot(dirA)));
+  if (n.lengthSq() < 1e-8) n.set(ax === 'z' ? 1 : 0, 0, ax === 'z' ? 0 : 1);
+  const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n.normalize(), drag.p0);
+  const hit0 = lastPointer ? pointerOnPlane(lastPointer, plane) : null;
+  return { ax, sign, anchor: sign > 0 ? b.min[ax] : b.max[ax], plane, hit0 };
+}
+function pointerOnPlane(pt, plane) {
+  const r = renderer.domElement.getBoundingClientRect();
+  raycaster.setFromCamera(new THREE.Vector2((pt.x - r.left) / r.width * 2 - 1, -((pt.y - r.top) / r.height) * 2 + 1), camera);
+  return raycaster.ray.intersectPlane(plane, new THREE.Vector3());
 }
 transform.addEventListener('objectChange', () => {
   if (!drag) return;
@@ -700,8 +713,19 @@ transform.addEventListener('objectChange', () => {
     const fix = objectSnap(drag.box0.clone().translate(moved), drag.targets, axes);
     if (fix.lengthSq()) { pivot.position.add(fix); pivot.updateMatrixWorld(true); }
   }
-  // lock on: any scale handle scales evenly (use whichever axis moved the most)
-  if (state.mode === 'scale' && state.lockRatio) {
+  // one axis handle: the face follows the mouse 1:1 (the library's own factor is a ratio measured from the
+  // centre to the handle tip, so the face moved slower than the mouse). Alt = both sides, each 1:1.
+  if (state.mode === 'scale' && drag.side) {
+    const { ax, sign, plane, hit0 } = drag.side;
+    const hit = hit0 && lastPointer ? pointerOnPlane(lastPointer, plane) : null;
+    const moved = (hit ? hit[ax] - hit0[ax] : transform.pointEnd[ax] - transform.pointStart[ax]) * sign;
+    const size0 = Math.max(1e-6, drag.box0.max[ax] - drag.box0.min[ax]);
+    const f = Math.max(0.01 / size0, (size0 + moved * (altDown ? 2 : 1)) / size0);
+    if (state.lockRatio) pivot.scale.set(f, f, f);
+    else { pivot.scale.set(1, 1, 1); pivot.scale[ax] = f; }
+    pivot.updateMatrixWorld(true);
+  } else if (state.mode === 'scale' && state.lockRatio) {
+    // lock on, other handles: scale evenly (use whichever axis moved the most)
     const sc = pivot.scale;
     const f = [sc.x, sc.y, sc.z].reduce((best, v) => (Math.abs(v - 1) > Math.abs(best - 1) ? v : best), 1);
     if (sc.x !== f || sc.y !== f || sc.z !== f) { sc.set(f, f, f); pivot.updateMatrixWorld(true); }
@@ -2433,6 +2457,7 @@ function showShortcuts() {
     'middle-click an object = center it (or the whole selection) at X 0, Y 0.',
     'Moving snaps to nearby objects (Modify › Snap to objects); hold Alt to move freely.',
     'Scale handles stretch only the side you pull; hold Alt to stretch both sides.',
+    'Double-click an object = center the view on it.',
   ].join('\n'), ['OK']);
 }
 
@@ -2554,9 +2579,30 @@ $('#shapeBtn').onclick = openShapeSettings;
 viewport.addEventListener('dblclick', (ev) => {
   if (ev.target !== renderer.domElement || state.busy) return;
   const hit = pick(ev);
-  if (hit && hasParams(hit.object)) { setSelection([hit.object]); openShapeSettings(); }
+  if (!hit) return;
+  // double-click an object: the view glides to centre on it (same zoom and angle)
+  const group = state.selection.includes(hit.object) ? state.selection.slice() : [hit.object];
+  if (group.length === 1 && !state.selection.includes(hit.object)) setSelection(group);
+  centerViewOn(group);
+  if (hasParams(hit.object) && group.length === 1) openShapeSettings();
 });
-Object.assign(window.__forge, { openShapeSettings, hasParams });
+let viewGlide = 0;
+function centerViewOn(meshes) {
+  const c = new THREE.Vector3(); worldBox(meshes).getCenter(c);
+  const from = controls.target.clone(), off = c.clone().sub(from);
+  if (off.lengthSq() < 1e-8) return;
+  const cam0 = persp.position.clone(), t0 = performance.now(), id = ++viewGlide, ms = 280;
+  const step = () => {
+    if (id !== viewGlide) return;
+    const k = Math.min(1, (performance.now() - t0) / ms), e = 1 - Math.pow(1 - k, 3);
+    const d = off.clone().multiplyScalar(e);
+    controls.target.copy(from).add(d); persp.position.copy(cam0).add(d);
+    controls.update(); syncOrtho(); requestRender();
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+Object.assign(window.__forge, { openShapeSettings, hasParams, centerViewOn });
 
 // keep the 3D view alive if the graphics driver resets (e.g. after sleep)
 renderer.domElement.addEventListener('webglcontextlost', (e) => { e.preventDefault(); });
