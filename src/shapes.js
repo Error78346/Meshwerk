@@ -167,7 +167,7 @@ function boxShape(label, round, pair) {
   if (!round) fields.push(['radius', 'Corner radius', 'xy', 0]);
   if (pair) fields.push(['lidTop', 'Lid thickness', 'z'], ['lip', 'Lid lip height', 'z'], ['clearance', 'Lid fit gap', null, 0],
     ['handle', 'Lid handle', null, 0, 'select', HANDLES], ['handleSize', 'Handle width', 'xy'], ['handleHeight', 'Handle height', 'z']);
-  const base = round ? { diameter: 40, innerDiameter: 36, height: 25 } : { width: 40, depth: 30, height: 20, innerWidth: 36, innerDepth: 26, radius: 3 };
+  const base = round ? { diameter: 40, innerDiameter: 36, height: 25 } : { width: 40, depth: 30, height: 20, innerWidth: 36, innerDepth: 26, radius: 0 };
   return {
     label, pair,
     defaults: { ...base, wall: 2, floor: 2, ...(pair ? { lidTop: 2, lip: 4, clearance: 0.2, handle: 'ball', handleSize: 12, handleHeight: 10, part: 'box' } : {}) },
