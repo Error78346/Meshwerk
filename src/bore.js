@@ -78,6 +78,7 @@ function aim(hit) {
 // in it. Resizing changes the base, moves the holes along with it, and drills them again at the same size.
 const records = new WeakMap(); // geometry -> { base, holes: [{ p, n, d, depth, custom }], pending }
 export const boreRecord = (g) => records.get(g);
+export const setBoreRecord = (g, record) => records.set(g, record);
 export function copyBore(from, to) { const r = records.get(from); if (r) records.set(to, r); }
 
 // distances (mm, along dir) at which the line meets the geometry's surface

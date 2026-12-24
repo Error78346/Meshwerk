@@ -75,6 +75,12 @@ Root: HKA; Subkey: "Software\Classes\Forge3D.Model"; Flags: deletekey
 Root: HKA; Subkey: "Software\Classes\.3mf\OpenWithProgids"; ValueName: "Forge3D.Model"; Flags: deletevalue
 Root: HKA; Subkey: "Software\Classes\.stl\OpenWithProgids"; ValueName: "Forge3D.Model"; Flags: deletevalue
 Root: HKA; Subkey: "Software\Classes\.obj\OpenWithProgids"; ValueName: "Forge3D.Model"; Flags: deletevalue
+; .msh is Meshwerk's own project file: double-clicking one opens it
+Root: HKA; Subkey: "Software\Classes\.msh"; ValueType: string; ValueName: ""; ValueData: "Meshwerk.Project"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Meshwerk.Project"; ValueType: string; ValueData: "Meshwerk project"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Meshwerk.Project\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\Meshwerk.Project\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
+
 ; "Open with" entries only - never takes over the default app for these files
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "{#AppName}"; Flags: uninsdeletekey; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\Applications\{#AppExe}\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: openwith

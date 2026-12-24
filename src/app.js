@@ -8,6 +8,7 @@ import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, MeshBVH } fro
 import { ICONS } from './icons.js';
 import { SHAPES, makeShape, loadFont, makeText, getFont } from './shapes.js';
 import { fontPicker, lastFont } from './fontpicker.js';
+import { writeMsh, readMsh } from './project.js';
 import { initBore, openBore, boreHover, boreClick, hideBore, boreGhost, resizeBored, redrill, copyBore } from './bore.js';
 import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
@@ -1497,6 +1498,7 @@ async function importFiles(files, { replace = false } = {}) {
       try {
         const ext = extOf(f.name);
         const data = f.data instanceof Uint8Array ? f.data : new Uint8Array(f.data);
+        if (ext === 'msh') return await openMsh(data, replace && files.length === 1);
         if (ext === '3mf') return await parse3mf(data, f.name, tr(i), replace && files.length === 1);
         // formats with their own look (textures / colors) load on the main thread
         if (ext === 'glb' || ext === 'gltf') return await parseGltf(data, f.name, f.path);
@@ -1518,9 +1520,14 @@ async function importFiles(files, { replace = false } = {}) {
     if (project) useProject(project);
     for (const m of made) delete m.userData.project;
     const fromProject = made.some((m) => m.userData.fromProject);
+    const view = made[0].userData.view;
+    delete made[0].userData.view;
     addObjects(made, { place: !fromProject && made.length === 1 });
     if (!fromProject && made.length > 1) { dropToPlate(made); }
+    for (const m of made) redrill(m);
     frameAll();
+    // a project opens looking the way you left it
+    if (view && replace) { persp.position.fromArray(view.camera); controls.target.fromArray(view.target); controls.update(); syncOrtho(); requestRender(); }
     // say so when something is bigger than the plate (it's shown at its real size, not shrunk)
     const big = made.find((m) => { const s = new THREE.Vector3(); worldBox([m]).getSize(s); return s.x > state.plate.w || s.y > state.plate.d; });
     if (big) {
@@ -1533,6 +1540,22 @@ async function importFiles(files, { replace = false } = {}) {
       + (project ? ' · Bambu project, print settings kept' : ''));
     return made.length;
   });
+}
+
+// .msh: our own project format (src/project.js). Positions are kept exactly as saved.
+async function openMsh(data, asProject) {
+  const r = await readMsh(data, { makeMaterial, nextId: () => nextId++ });
+  for (const m of r.meshes) { m.userData.fromProject = true; if (state.wireframe) setWireframe(m, true); }
+  if (!r.meshes.length) return [];
+  if (asProject) {
+    if (r.bambu) r.meshes[0].userData.project = r.bambu;
+    r.meshes[0].userData.view = { camera: r.camera, target: r.target };
+  } else {
+    // added into another scene: its boxes must not link to ones already here, and it is no Bambu project
+    relink(r.meshes);
+    for (const m of r.meshes) delete m.geometry.userData.bbl;
+  }
+  return r.meshes;
 }
 
 async function parse3mf(data, name, onProgress = () => {}, asProject = false) {
@@ -1747,10 +1770,11 @@ async function openLoaded(f) {
   // a file that failed to load must not become the save target of the scene still on screen
   if (!(await importFiles([f], { replace: true }))) return;
   state.docName = stem(f.name);
-  state.docPath = extOf(f.name) === '3mf' ? f.path || null : null;
-  if (state.bambu && state.docPath) await noteDisk(state.docPath);
+  state.docPath = ['3mf', 'msh'].includes(extOf(f.name)) ? f.path || null : null;
+  state.keepFormat = false;
+  if (state.bambu && state.docPath && extOf(state.docPath) === '3mf') await noteDisk(state.docPath);
   markClean();
-  state.pristineCopy = !!state.docPath;
+  state.pristineCopy = !!state.docPath && extOf(state.docPath) === '3mf';
   undoStack.length = 0; redoStack.length = 0; updateTitle();
 }
 async function importDialog() {
@@ -1830,6 +1854,19 @@ async function build3mf(withThumb = true) {
 async function save() {
   if (!state.docPath) return await saveAs();
   if (!state.objects.length) { toast('Nothing to save', true); return false; }
+  const fileName = () => state.docPath.split(/[\\/]/).pop();
+  if (extOf(state.docPath) === 'msh') {
+    return await busy('Saving', async () => {
+      try {
+        await api.writeFile(state.docPath, await writeMsh({ objects: state.objects, inlaysOf, camera: persp.position.toArray(), target: controls.target.toArray(), bambu: state.bambu }));
+      } catch (e) { console.error(e); toast(`Could not save: ${e.message}`, true); return false; }
+      markClean(); state.pristineCopy = false;
+      toast(`Saved ${fileName()}`);
+      return true;
+    });
+  }
+  // an opened 3MF (not a Bambu project) is saved as a .msh unless you pick 3MF yourself
+  if (!state.bambu && !state.keepFormat) return await saveAs();
   if (state.bambu) {
     const sameFile = state.docPath === state.bambu.path;
     // nothing edited: leave the file exactly as it is on disk
@@ -1853,9 +1890,11 @@ async function save() {
 }
 async function saveAs() {
   if (!state.objects.length) { toast('Nothing to save', true); return false; }
-  const p = await api.saveDialog(state.docName + '.3mf', '3mf');
+  let p = await api.saveDialog(state.docName + '.msh', 'msh');
   if (!p) return false;
+  if (!['msh', '3mf'].includes(extOf(p))) p += '.msh';
   state.docPath = p; state.docName = stem(p.split(/[\\/]/).pop());
+  state.keepFormat = true;
   return await save();
 }
 
@@ -1887,8 +1926,8 @@ async function launchInBambu(path) {
 async function openInBambu() {
   if (!state.objects.length) { toast('Add something to the scene first', true); return; }
   // a Bambu project already carries its print settings: open the file itself, not a copy
-  if (state.bambu) {
-    if ((!state.docPath || state.dirty) && !(await save())) return;
+  if (state.bambu && state.docPath && extOf(state.docPath) === '3mf') {
+    if (state.dirty && !(await save())) return;
     await launchInBambu(state.docPath);
     return;
   }
@@ -1899,11 +1938,11 @@ async function openInBambu() {
   const target = await api.bambuCopyPath(state.docPath);
   const shortName = target.split(/[\\/]/).pop();
   await busy(`Preparing ${shortName}`, async () => {
-    if (state.pristineCopy && !state.dirty) {
+    if (state.pristineCopy && !state.dirty && extOf(state.docPath) === '3mf') {
       setBusy(`Copying to ${shortName}`, 0.5);
       await api.copyFile(state.docPath, target);
     } else {
-      const bytes = await build3mf();
+      const bytes = state.bambu ? await buildBambu() : await build3mf();
       setBusy(`Writing ${shortName}`, 0.95);
       await api.writeFile(target, bytes);
     }
@@ -2639,9 +2678,9 @@ window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', async (e) => {
   e.preventDefault(); dragDepth = 0; $('#drop').classList.add('hidden');
   const files = await Promise.all([...e.dataTransfer.files].map(async (f) => ({ name: f.name, path: api.pathForFile(f), data: new Uint8Array(await f.arrayBuffer()) })));
-  if (!state.objects.length && files.length === 1 && extOf(files[0].name) === '3mf') {
+  if (!state.objects.length && files.length === 1 && ['3mf', 'msh'].includes(extOf(files[0].name))) {
     await openLoaded(files[0]);
-    if (!state.bambu) { state.docPath = null; state.pristineCopy = false; }
+    if (!state.bambu && extOf(files[0].name) === '3mf') { state.docPath = null; state.pristineCopy = false; }
   } else importFiles(files);
 });
 
@@ -2691,7 +2730,7 @@ if (api.platform === 'darwin') {
 })();
 
 // debug hook for automated checks
-window.__forge = { state, openLoaded, save, buildBambu, paintFilament, undo, insertShape, boolean, doSplit, doSimplify, doRepair, mirror, duplicate, setSelection, arrange, build3mf, openSplit, openText, makeText, loadFont, api, setBusy, busy, job, THREE };
+window.__forge = { state, openShapeSettings, openLoaded, save, buildBambu, paintFilament, undo, insertShape, boolean, doSplit, doSimplify, doRepair, mirror, duplicate, setSelection, arrange, build3mf, openSplit, openText, makeText, loadFont, api, setBusy, busy, job, THREE };
 
 // Insert › Add window, icon/SVG tracing and the shape library (src/addpanel.js)
 initAddPanel({

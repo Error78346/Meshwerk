@@ -3,7 +3,7 @@ import { SHAPES } from './shapes.js';
 import { ICONS } from './icons.js';
 import { LIBRARY, makeLibraryShape } from './library.js';
 
-const MODEL_EXT = ['3mf', 'stl', 'obj', 'ply', 'glb', 'gltf'];
+const MODEL_EXT = ['msh', '3mf', 'stl', 'obj', 'ply', 'glb', 'gltf'];
 const IMAGE_EXT = ['svg', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'ico'];
 const MAX_RECENT = 16;
 const ext = (n) => n.split('.').pop().toLowerCase();

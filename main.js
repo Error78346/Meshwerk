@@ -34,7 +34,7 @@ function saveSettings() {
 const winState = new Map(); // win -> { dirty, forceClose, pendingOpen }
 let updateChecked = false;
 
-const MODEL_EXT = ['3mf', 'stl', 'obj', 'ply', 'glb', 'gltf'];
+const MODEL_EXT = ['msh', '3mf', 'stl', 'obj', 'ply', 'glb', 'gltf'];
 
 function filesFromArgv(argv) {
   return argv.slice(1).filter((a) => {
@@ -229,7 +229,8 @@ ipcMain.handle('dialog:open', async (e, opts = {}) => {
     filters: opts.kind === 'image'
       ? [{ name: 'Icons and images', extensions: ['svg', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'ico'] }, { name: 'All files', extensions: ['*'] }]
       : [{ name: '3D models', extensions: MODEL_EXT }, { name: 'All files', extensions: ['*'] }],
-    defaultPath: settings.lastDir || objectsDir(),
+    // models always start in 3D Objects; pictures remember where you last picked one
+    defaultPath: opts.kind === 'image' ? settings.lastDir || objectsDir() : objectsDir(),
   });
   if (r.canceled || !r.filePaths.length) return [];
   settings.lastDir = path.dirname(r.filePaths[0]); saveSettings();
@@ -255,7 +256,10 @@ ipcMain.handle('dialog:save', async (e, { defaultName, ext }) => {
   const r = await dialog.showSaveDialog(winOf(e), {
     title: 'Save as',
     defaultPath: path.join(objectsDir(), defaultName),
-    filters: [{ name: ext.toUpperCase() + ' file', extensions: [ext] }],
+    // saving a scene: our own .msh first, 3MF if you want it
+    filters: ext === 'msh'
+      ? [{ name: 'Meshwerk project', extensions: ['msh'] }, { name: '3MF file', extensions: ['3mf'] }]
+      : [{ name: ext.toUpperCase() + ' file', extensions: [ext] }],
   });
   if (r.canceled || !r.filePath) return null;
   return r.filePath;
@@ -277,7 +281,8 @@ ipcMain.handle('file:copy', (_e, src, dst) => {
 });
 
 ipcMain.handle('path:bambu-copy', (_e, p) => {
-  const dir = path.dirname(p);
+  // the Bambu copy sits beside your .msh; for a file opened from somewhere else (Downloads…) it goes to 3D Objects
+  const dir = path.extname(p).toLowerCase() === '.msh' ? path.dirname(p) : objectsDir();
   const base = path.basename(p, path.extname(p));
   return path.join(dir, base + '_bambu.3mf');
 });
