@@ -2681,7 +2681,7 @@ window.__forge = { state, openLoaded, save, buildBambu, paintFilament, undo, ins
 
 // Insert › Add window, icon/SVG tracing and the shape library (src/addpanel.js)
 initAddPanel({
-  api, job, busy, setBusy, toast, importFiles,
+  api, job, busy, setBusy, toast, importFiles, insertShape,
   addResult: (r, name) => { pushUndo(); addObjects([createObject(geometryFromArrays(r), { name })]); },
   addGeometry: (g, name) => { pushUndo(); addObjects([createObject(g, { name })]); },
 });

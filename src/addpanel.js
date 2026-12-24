@@ -1,4 +1,6 @@
 // Insert › Add window (like 3D Builder's Add): models, icons/images/SVGs, recents, and the shape library.
+import { SHAPES } from './shapes.js';
+import { ICONS } from './icons.js';
 import { LIBRARY, makeLibraryShape } from './library.js';
 
 const MODEL_EXT = ['3mf', 'stl', 'obj', 'ply', 'glb', 'gltf'];
@@ -83,12 +85,15 @@ export async function openAdd() {
 }
 
 // ---------------- shape library ----------------
+// the boxes are Insert shapes (editable, lids linked); they are listed here too
+const BOXES = ['box', 'boxlid', 'roundbox', 'roundlid'];
 export function openLibrary() {
   open(`
     <div class="sheet-head"><h2>Shape library</h2><button class="sheet-x" title="Close (Esc)">×</button></div>
-    <div class="lib-grid">${LIBRARY.map((s) => `<button class="tile lib" data-id="${s.id}"><div class="tile-img">${s.icon}</div><div class="tile-name">${esc(s.label)}</div></button>`).join('')}</div>`);
+    <div class="lib-grid">${BOXES.map((k) => `<button class="tile lib" data-box="${k}"><div class="tile-img">${ICONS[k]}</div><div class="tile-name">${esc(SHAPES[k].label)}</div></button>`).join('')}${LIBRARY.map((s) => `<button class="tile lib" data-id="${s.id}"><div class="tile-img">${s.icon}</div><div class="tile-name">${esc(s.label)}</div></button>`).join('')}</div>`);
   card().querySelector('.sheet-x').onclick = close;
   card().querySelectorAll('.lib').forEach((b) => b.onclick = () => {
+    if (b.dataset.box) { close(); ctx.insertShape(b.dataset.box); return; }
     const item = LIBRARY.find((s) => s.id === b.dataset.id);
     close();
     ctx.addGeometry(makeLibraryShape(item.id), item.label);
