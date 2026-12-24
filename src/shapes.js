@@ -23,6 +23,76 @@ function starShape(outer, inner, points) {
   return sh;
 }
 
+// ---------- box (open container) with an optional lid ----------
+const LID_GAP = 5; // space between the box and its lid as they lie on the plate
+
+// rounded rectangle, counter-clockwise, centred on 0,0
+function roundedRect(w, d, r) {
+  r = Math.max(0, Math.min(r, w / 2, d / 2));
+  const hw = w / 2, hd = d / 2;
+  if (r < 0.01) return [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]].map(([x, y]) => new THREE.Vector2(x, y));
+  const pts = [];
+  const corners = [[hw - r, -hd + r, -0.5], [hw - r, hd - r, 0], [-hw + r, hd - r, 0.5], [-hw + r, -hd + r, 1]];
+  for (const [cx, cy, a0] of corners) {
+    for (let i = 0; i <= 12; i++) {
+      const a = (a0 + (i / 12) * 0.5) * Math.PI;
+      const p = new THREE.Vector2(cx + r * Math.cos(a), cy + r * Math.sin(a));
+      if (!pts.length || pts[pts.length - 1].distanceTo(p) > 1e-6) pts.push(p);
+    }
+  }
+  if (pts[0].distanceTo(pts[pts.length - 1]) < 1e-6) pts.pop();
+  return pts;
+}
+
+// One closed solid: a slab (outline `base`, up to height t) carrying a ring wall (outer / inner) up to z = top.
+// The box is a floor with its wall; the lid is its top plate with the lip that fits inside the box.
+function cupTriangles(out, base, outer, inner, t, top, cx) {
+  const tri = (a, b, c) => out.push(a.x + cx, a.y, a.z, b.x + cx, b.y, b.z, c.x + cx, c.y, c.z);
+  const at = (p, z) => new THREE.Vector3(p.x, p.y, z);
+  const wall = (ring, z0, z1, outward) => {
+    ring.forEach((p, i) => {
+      const q = ring[(i + 1) % ring.length];
+      const [a, b] = outward ? [p, q] : [q, p];
+      tri(at(a, z0), at(b, z0), at(b, z1));
+      tri(at(a, z0), at(b, z1), at(a, z1));
+    });
+  };
+  const cap = (ring, hole, z, up) => {
+    const contour = ring.slice(), holes = hole ? [hole.slice().reverse()] : [];
+    const faces = THREE.ShapeUtils.triangulateShape(contour, holes);
+    const all = contour.concat(...holes);
+    for (const [i, j, k] of faces) {
+      const a = all[i], b = all[j], c = all[k];
+      const ccw = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 0;
+      if (ccw === up) tri(at(a, z), at(b, z), at(c, z)); else tri(at(a, z), at(c, z), at(b, z));
+    }
+  };
+  cap(base, null, 0, false); // underside
+  if (base === outer) wall(outer, 0, top, true);
+  else { wall(base, 0, t, true); cap(base, outer, t, true); wall(outer, t, top, true); }
+  cap(outer, inner, top, true); // rim
+  wall(inner, t, top, false);
+  cap(inner, null, t, true); // floor of the cavity
+}
+
+function makeBox(p) {
+  const out = [];
+  const outer = roundedRect(p.width, p.depth, p.radius);
+  const inner = roundedRect(p.innerWidth, p.innerDepth, p.radius - p.wall);
+  cupTriangles(out, outer, outer, inner, p.floor, p.height, 0);
+  if (p.lid) {
+    // lid lies beside the box, top plate down and lip up, ready to print
+    const lw = p.innerWidth - 2 * p.clearance, ld = p.innerDepth - 2 * p.clearance;
+    const lipWall = Math.min(p.wall, lw / 2 - 0.5, ld / 2 - 0.5);
+    const r = p.radius - p.wall - p.clearance;
+    cupTriangles(out, roundedRect(p.width, p.depth, p.radius), roundedRect(lw, ld, r), roundedRect(lw - 2 * lipWall, ld - 2 * lipWall, r - lipWall),
+      p.lidTop, p.lidTop + p.lip, p.width + LID_GAP);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
+  return g; // not indexed: computeVertexNormals gives crisp flat faces
+}
+
 // Every primitive is built from named dimensions (mm). fields drive the Shape settings panel;
 // axis says which way object scaling stretches a value; link() keeps related values consistent.
 const MIN_WALL = 0.2;
@@ -33,6 +103,32 @@ export const SHAPES = {
     fields: [['width', 'Width', 'x'], ['depth', 'Depth', 'y'], ['height', 'Height', 'z'], ['radius', 'Corner radius', 'xy', 0]],
     link(p) { p.radius = Math.min(Math.max(0, p.radius), Math.min(p.width, p.depth, p.height) / 2 - 0.01); },
     make: (p) => p.radius > 0.01 ? new RoundedBoxGeometry(p.width, p.depth, p.height, 6, p.radius) : new THREE.BoxGeometry(p.width, p.depth, p.height),
+  },
+  box: {
+    label: 'Box',
+    defaults: { lid: true, width: 40, depth: 30, height: 20, innerWidth: 36, innerDepth: 26, wall: 2, floor: 2, radius: 3, lidTop: 2, lip: 4, clearance: 0.2 },
+    fields: [['lid', 'With a lid', null, 0, 'bool'],
+      ['width', 'Outer width', 'x'], ['depth', 'Outer depth', 'y'], ['height', 'Height', 'z'],
+      ['innerWidth', 'Inner width', 'x'], ['innerDepth', 'Inner depth', 'y'], ['wall', 'Wall thickness', 'xy'], ['floor', 'Floor thickness', 'z'],
+      ['radius', 'Corner radius', 'xy', 0], ['lidTop', 'Lid thickness', 'z'], ['lip', 'Lid lip height', 'z'], ['clearance', 'Lid fit gap', null, 0]],
+    lidOnly: ['lidTop', 'lip', 'clearance'],
+    // outer = inner + 2 * wall; changing an outer size keeps the wall
+    link(p, changed) {
+      const small = () => Math.min(p.width, p.depth);
+      if (changed === 'innerWidth') { p.innerWidth = Math.min(Math.max(2, p.innerWidth), p.width - 2 * MIN_WALL); p.wall = (p.width - p.innerWidth) / 2; }
+      else if (changed === 'innerDepth') { p.innerDepth = Math.min(Math.max(2, p.innerDepth), p.depth - 2 * MIN_WALL); p.wall = (p.depth - p.innerDepth) / 2; }
+      p.width = Math.max(4, p.width); p.depth = Math.max(4, p.depth); p.height = Math.max(1, p.height);
+      p.wall = Math.min(Math.max(MIN_WALL, p.wall), small() / 2 - 1);
+      p.innerWidth = p.width - 2 * p.wall; p.innerDepth = p.depth - 2 * p.wall;
+      p.floor = Math.min(Math.max(MIN_WALL, p.floor), p.height - 0.2);
+      p.radius = Math.min(Math.max(0, p.radius), small() / 2);
+      p.clearance = Math.min(Math.max(0, p.clearance), Math.min(p.innerWidth, p.innerDepth) / 4);
+      p.lidTop = Math.max(MIN_WALL, p.lidTop);
+      p.lip = Math.min(Math.max(0.4, p.lip), Math.max(0.4, p.height - p.floor));
+    },
+    // the lid sits to the right of the box, so the middle of the whole thing is this far from the box's
+    offset: (p) => (p.lid ? (p.width + LID_GAP) / 2 : 0),
+    make: makeBox,
   },
   cylinder: {
     label: 'Cylinder',

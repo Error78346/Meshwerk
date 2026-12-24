@@ -354,3 +354,9 @@ body.mode-print #side { display: none; }
 #toolpanel select.fp-list { height: auto; padding: 2px; }
 #toolpanel select.fp-list option { padding: 2px 4px; }
 .fp-prev { width: 100%; height: 40px; background: #151515; border: 1px solid #3a3a3a; border-radius: 3px; margin-top: 5px; }
+
+/* shape settings with many fields (box): two columns so it all fits */
+.sp-two { display: grid; grid-template-columns: 1fr 1fr; column-gap: 8px; align-items: end; }
+.sp-two > .rb-check { grid-column: 1 / -1; }
+.sp-two > div { min-width: 0; }
+.sp-two input[type=number] { width: 100%; box-sizing: border-box; }

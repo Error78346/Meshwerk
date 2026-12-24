@@ -574,6 +574,7 @@ function updateTitle() {
 // Selection
 // ====================================================================
 function setSelection(list) {
+  if (state.toolTargets && !state.toolTargets.every((m) => list.includes(m) && m.visible !== false)) setTool(null);
   for (const m of state.objects) setEmissive(m, 0x000000);
   state.selection = list.filter((m) => m.visible !== false);
   for (const m of state.selection) setEmissive(m, 0x0b3d1c);
@@ -1320,7 +1321,11 @@ function paint(hex) {
 // ====================================================================
 const panel = $('#toolpanel');
 function setTool(t) {
+  // commit whatever is being typed in the panel before it goes away, and give the keyboard back
+  if (panel.contains(document.activeElement)) document.activeElement.blur();
   state.tool = t;
+  // panels that configure particular objects close by themselves when those are deselected
+  state.toolTargets = ['shape', 'split', 'simplify', 'inlay'].includes(t) ? state.selection.slice() : null;
   splitPlane.visible = splitArrow.visible = false;
   panel.classList.toggle('hidden', !t || t === 'layflat');
   renderer.domElement.style.cursor = t === 'layflat' ? 'crosshair' : '';
