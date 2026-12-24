@@ -47,7 +47,7 @@ const state = {
   showGrid: true,
   ortho: false,
   keepOnPlate: true,
-  snapObjects: true,      // moving objects snap to nearby objects (hold Alt to move freely)
+  snapObjects: true,      // moving / resizing snaps to nearby objects (magnet button; Alt = off while held)
   snap: 0,
   tool: null,             // 'split' | 'simplify' | 'text' | 'layflat' | null
   busy: false,
@@ -597,13 +597,25 @@ function updateGizmo() {
 // ---------- snap to other objects while moving ----------
 // The moving selection's box snaps to nearby objects: touching side by side (my max to its min),
 // flush edges (min to min, max to max), centres lined up, stacked on top; and its bottom to the plate.
-// Hold Alt to move freely. A green outline shows the face or line it snapped to.
-let altDown = false;
-window.addEventListener('keydown', (e) => { if (e.key === 'Alt') altDown = true; });
-window.addEventListener('keyup', (e) => { if (e.key === 'Alt') altDown = false; });
-window.addEventListener('blur', () => { altDown = false; });
-let lastPointer = null;
-for (const t of ['pointerdown', 'pointermove', 'pointerup']) window.addEventListener(t, (e) => { altDown = e.altKey; lastPointer = { x: e.clientX, y: e.clientY }; }, true);
+// Resizing snaps too (resizeSnap). The magnet button turns snapping on/off; holding Alt switches it
+// off until you let go. A green outline shows the face or line it snapped to.
+let altDown = false, shiftDown = false, lastPointer = null;
+function setAlt(on) {
+  if (on === altDown) return;
+  altDown = on;
+  if (on) hideSnapGuide();
+  syncSnapBtn();
+}
+// the button shows what's in effect right now: dark while snapping is off (or Alt is held)
+function syncSnapBtn() {
+  const b = $('#snapBtn'); if (!b) return;
+  b.classList.toggle('active', state.snapObjects && !altDown);
+  b.title = state.snapObjects ? 'Snapping is on (hold Alt to switch it off)' : 'Snapping is off (click to turn it on)';
+}
+window.addEventListener('keydown', (e) => { if (e.key === 'Alt') setAlt(true); if (e.key === 'Shift') shiftDown = true; }, true);
+window.addEventListener('keyup', (e) => { if (e.key === 'Alt') setAlt(false); if (e.key === 'Shift') shiftDown = false; }, true);
+window.addEventListener('blur', () => { setAlt(false); shiftDown = false; });
+for (const t of ['pointerdown', 'pointermove', 'pointerup']) window.addEventListener(t, (e) => { setAlt(e.altKey); shiftDown = e.shiftKey; lastPointer = { x: e.clientX, y: e.clientY }; }, true);
 const snapGuide = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: ACCENT, depthTest: false, transparent: true }));
 snapGuide.renderOrder = 7; snapGuide.visible = false; snapGuide.frustumCulled = false;
 scene.add(snapGuide);
@@ -618,6 +630,55 @@ function snapReach() {
   const perPx = camera.isPerspectiveCamera ? 2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / h : (camera.top - camera.bottom) / camera.zoom / h;
   return Math.min(10, Math.max(0.2, perPx * 10));
 }
+function isNear(box, t, reach) {
+  return t.min.x - reach <= box.max.x && t.max.x + reach >= box.min.x && t.min.y - reach <= box.max.y && t.max.y + reach >= box.min.y && t.min.z - reach <= box.max.z && t.max.z + reach >= box.min.z;
+}
+// guide: the rectangle in the snapped plane (axis ax at `at`) covering both boxes
+function snapRect(lines, ax, at, box, target) {
+  const u = new THREE.Box3().copy(box);
+  if (target) u.union(target);
+  const [p, q] = ['x', 'y', 'z'].filter((a) => a !== ax);
+  const corner = (pv, qv) => { const v = new THREE.Vector3(); v[ax] = at; v[p] = pv; v[q] = qv; return v; };
+  const c = [corner(u.min[p], u.min[q]), corner(u.max[p], u.min[q]), corner(u.max[p], u.max[q]), corner(u.min[p], u.max[q])];
+  for (let i = 0; i < 4; i++) lines.push(c[i], c[(i + 1) % 4]);
+}
+// Resizing: a face that moves snaps to another object's face or centre (or the plate, for the bottom).
+// fixed = the point that stays put; s = scale factors (changed in place); axes = axes being scaled;
+// main = the axis being dragged; locked = all three scale together.
+function resizeSnap(box0, fixed, s, axes, main, locked, targets) {
+  snapGuide.visible = false;
+  if (!state.snapObjects || altDown || !targets.length) return;
+  const reach = snapReach();
+  const resized = () => {
+    const b = new THREE.Box3();
+    for (const a of ['x', 'y', 'z']) { b.min[a] = fixed[a] + s[a] * (box0.min[a] - fixed[a]); b.max[a] = fixed[a] + s[a] * (box0.max[a] - fixed[a]); }
+    return b;
+  };
+  const now = resized();
+  const close = targets.filter((t) => isNear(now, t, reach));
+  let best = null;
+  for (const a of ['x', 'y', 'z']) {
+    if (!axes.includes(a)) continue;
+    for (const c0 of [box0.min[a], box0.max[a]]) {
+      const arm = c0 - fixed[a];
+      if (Math.abs(arm) < 1e-6) continue; // this face stays put
+      const at = fixed[a] + s[a] * arm;
+      const tryAt = (to, t) => {
+        // faces that only follow along (locked) don't hold on to what they were already lined up with
+        if (main && a !== main && Math.abs(to - c0) < 1e-3) return;
+        const d = to - at, k = (to - fixed[a]) / arm;
+        if (Math.abs(d) <= reach && k > 1e-3 && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, k, a, to, t };
+      };
+      for (const t of close) { tryAt(t.min[a], t); tryAt(t.max[a], t); tryAt((t.min[a] + t.max[a]) / 2, t); }
+      if (a === 'z') tryAt(0, null);
+    }
+  }
+  if (!best) return;
+  if (locked) s.set(best.k, best.k, best.k); else s[best.a] = best.k;
+  const lines = [];
+  snapRect(lines, best.a, best.to, resized(), best.t);
+  snapGuide.geometry.setFromPoints(lines); snapGuide.visible = true;
+}
 // box = where the selection would be; axes = which axes may move ('xy' on the plate, or the gizmo's axes)
 // returns the correction to add, and draws the guide
 function objectSnap(box, targets, axes) {
@@ -626,8 +687,7 @@ function objectSnap(box, targets, axes) {
   const reach = snapReach();
   const out = new THREE.Vector3();
   const lines = [];
-  const near = (t) => t.min.x - reach <= box.max.x && t.max.x + reach >= box.min.x && t.min.y - reach <= box.max.y && t.max.y + reach >= box.min.y && t.min.z - reach <= box.max.z && t.max.z + reach >= box.min.z;
-  const close = targets.filter(near);
+  const close = targets.filter((t) => isNear(box, t, reach));
   for (const ax of ['x', 'y', 'z']) {
     if (!axes.includes(ax)) continue;
     let best = null;
@@ -642,13 +702,8 @@ function objectSnap(box, targets, axes) {
     if (ax === 'z') tryPair(lo, 0, null, 0); // back onto the plate
     if (!best) continue;
     out[ax] = best.d;
-    // guide: the rectangle in the snapped plane covering both boxes
-    const u = new THREE.Box3().copy(box); u.min[ax] += best.d; u.max[ax] += best.d;
-    if (best.t) u.union(best.t);
-    const [p, q] = ['x', 'y', 'z'].filter((a) => a !== ax);
-    const corner = (pv, qv) => { const v = new THREE.Vector3(); v[ax] = best.at; v[p] = pv; v[q] = qv; return v; };
-    const c = [corner(u.min[p], u.min[q]), corner(u.max[p], u.min[q]), corner(u.max[p], u.max[q]), corner(u.min[p], u.max[q])];
-    for (let i = 0; i < 4; i++) lines.push(c[i], c[(i + 1) % 4]);
+    const moved = box.clone(); moved.min[ax] += best.d; moved.max[ax] += best.d;
+    snapRect(lines, ax, best.at, moved, best.t);
   }
   if (lines.length) { snapGuide.geometry.setFromPoints(lines); snapGuide.visible = true; }
   return out;
@@ -668,7 +723,7 @@ transform.addEventListener('mouseDown', () => {
   drag.side = state.mode === 'scale' ? grabbedSide(transform.axis) : null;
 });
 // Scale handle on one axis: which end did you grab? The opposite face then stays put, so only the side
-// you pull grows (hold Alt to stretch both sides from the middle).
+// you pull grows (hold Shift to stretch both sides from the middle).
 function grabbedSide(axis) {
   if (!['X', 'Y', 'Z'].includes(axis)) return null;
   const ax = axis.toLowerCase();
@@ -702,7 +757,7 @@ function pointerOnPlane(pt, plane) {
 transform.addEventListener('objectChange', () => {
   if (!drag) return;
   pivot.updateMatrixWorld(true);
-  if (state.snap && state.mode === 'translate') {
+  if (state.snap && !altDown && state.mode === 'translate') {
     pivot.position.x = Math.round(pivot.position.x / state.snap) * state.snap;
     pivot.position.y = Math.round(pivot.position.y / state.snap) * state.snap;
     pivot.updateMatrixWorld(true);
@@ -714,13 +769,13 @@ transform.addEventListener('objectChange', () => {
     if (fix.lengthSq()) { pivot.position.add(fix); pivot.updateMatrixWorld(true); }
   }
   // one axis handle: the face follows the mouse 1:1 (the library's own factor is a ratio measured from the
-  // centre to the handle tip, so the face moved slower than the mouse). Alt = both sides, each 1:1.
+  // centre to the handle tip, so the face moved slower than the mouse). Shift = both sides, each 1:1.
   if (state.mode === 'scale' && drag.side) {
     const { ax, sign, plane, hit0 } = drag.side;
     const hit = hit0 && lastPointer ? pointerOnPlane(lastPointer, plane) : null;
     const moved = (hit ? hit[ax] - hit0[ax] : transform.pointEnd[ax] - transform.pointStart[ax]) * sign;
     const size0 = Math.max(1e-6, drag.box0.max[ax] - drag.box0.min[ax]);
-    const f = Math.max(0.01 / size0, (size0 + moved * (altDown ? 2 : 1)) / size0);
+    const f = Math.max(0.01 / size0, (size0 + moved * (shiftDown ? 2 : 1)) / size0);
     if (state.lockRatio) pivot.scale.set(f, f, f);
     else { pivot.scale.set(1, 1, 1); pivot.scale[ax] = f; }
     pivot.updateMatrixWorld(true);
@@ -730,16 +785,17 @@ transform.addEventListener('objectChange', () => {
     const f = [sc.x, sc.y, sc.z].reduce((best, v) => (Math.abs(v - 1) > Math.abs(best - 1) ? v : best), 1);
     if (sc.x !== f || sc.y !== f || sc.z !== f) { sc.set(f, f, f); pivot.updateMatrixWorld(true); }
   }
-  // one-sided stretch: move the pivot so the far face (and the bottom) stay where they were
-  if (state.mode === 'scale' && drag.side && !altDown) {
-    const { ax, anchor } = drag.side;
-    const keep = (a, at) => { pivot.position[a] = drag.p0[a] + (1 - pivot.scale[a]) * (at - drag.p0[a]); };
-    pivot.position.copy(drag.p0);
-    keep(ax, anchor);
-    if (ax !== 'z' && pivot.scale.z !== 1) keep('z', drag.box0.min.z); // locked: grows up, not into the plate
+  if (state.mode === 'scale') {
+    // one-sided stretch: the far face (and the bottom) stay where they were; otherwise the middle stays
+    const fixed = drag.p0.clone();
+    if (drag.side && !shiftDown) {
+      fixed[drag.side.ax] = drag.side.anchor;
+      if (drag.side.ax !== 'z') fixed.z = drag.box0.min.z; // locked: grows up, not into the plate
+    }
+    const axes = state.lockRatio ? 'xyz' : drag.side ? drag.side.ax : (transform.axis || 'XYZ').toLowerCase();
+    resizeSnap(drag.box0, fixed, pivot.scale, axes, drag.side && drag.side.ax, state.lockRatio, drag.targets);
+    for (const a of ['x', 'y', 'z']) pivot.position[a] = drag.p0[a] + (1 - pivot.scale[a]) * (fixed[a] - drag.p0[a]);
     pivot.updateMatrixWorld(true);
-  } else if (state.mode === 'scale' && drag.side) {
-    pivot.position.copy(drag.p0); pivot.updateMatrixWorld(true);
   }
   const delta = pivot.matrixWorld.clone().multiply(drag.inv0);
   for (const s of drag.starts) {
@@ -888,7 +944,7 @@ viewport.addEventListener('pointermove', (ev) => {
     const p = rayToZPlane(ev, d.z); if (!p) return;
     if (!d.undoPushed) { pushUndo(); d.undoPushed = true; }
     let dx = p.x - d.start.x, dy = p.y - d.start.y;
-    if (state.snap) { dx = Math.round(dx / state.snap) * state.snap; dy = Math.round(dy / state.snap) * state.snap; }
+    if (state.snap && !altDown) { dx = Math.round(dx / state.snap) * state.snap; dy = Math.round(dy / state.snap) * state.snap; }
     const fix = objectSnap(d.box0.clone().translate(new THREE.Vector3(dx, dy, 0)), d.targets, 'xy');
     dx += fix.x; dy += fix.y;
     state.selection.forEach((o, i) => { o.position.x = d.orig[i].x + dx; o.position.y = d.orig[i].y + dy; o.updateMatrixWorld(true); });
@@ -2057,9 +2113,9 @@ const TABS = {
     field('Snap (mm)', `<select id="snapSel">${[0, 0.5, 1, 2, 5, 10].map((v) => `<option value="${v}" ${state.snap === v ? 'selected' : ''}>${v || 'Off'}</option>`).join('')}</select>`, (el) => {
       el.querySelector('select').onchange = (e) => { state.snap = +e.target.value; saveSettings(); };
     }),
-    field('Options', `<label class="rb-check"><input type="checkbox" id="kop" ${state.keepOnPlate ? 'checked' : ''}> Keep objects on plate</label><label class="rb-check" title="While moving, edges and faces snap to nearby objects. Hold Alt to move freely."><input type="checkbox" id="snapObj" ${state.snapObjects ? 'checked' : ''}> Snap to objects</label>`, (el) => {
+    field('Options', `<label class="rb-check"><input type="checkbox" id="kop" ${state.keepOnPlate ? 'checked' : ''}> Keep objects on plate</label><label class="rb-check" title="Moving and resizing snap to nearby objects. Hold Alt to switch it off."><input type="checkbox" id="snapObj" ${state.snapObjects ? 'checked' : ''}> Snap to objects</label>`, (el) => {
       el.querySelector('#kop').onchange = (e) => { state.keepOnPlate = e.target.checked; saveSettings(); };
-      el.querySelector('#snapObj').onchange = (e) => { state.snapObjects = e.target.checked; saveSettings(); };
+      el.querySelector('#snapObj').onchange = (e) => { state.snapObjects = e.target.checked; saveSettings(); syncSnapBtn(); };
     }),
   ],
   paint: () => {
@@ -2302,7 +2358,7 @@ sizeInputs.forEach((inp, i) => {
     const size = new THREE.Vector3(); worldBox(state.selection).getSize(size);
     // how much one pixel is worth: fine near the start, Shift = 10× finer
     const per = state.mode === 'rotate' ? 0.5 : state.mode === 'scale' ? Math.max(0.01, start * 0.004) : Math.max(0.05, Math.max(size.x, size.y, size.z) * 0.01);
-    scrub = { x: e.clientX, start, per, moved: false, undo: false };
+    scrub = { x: e.clientX, start, per, moved: false, undo: false, box0: worldBox(state.selection), targets: snapTargets(state.selection) };
     inp.setPointerCapture(e.pointerId);
   });
   inp.addEventListener('pointermove', (e) => {
@@ -2313,14 +2369,25 @@ sizeInputs.forEach((inp, i) => {
     if (!scrub.undo) { pushUndo(); scrub.undo = true; }
     let v = scrub.start + dx * scrub.per * (e.shiftKey ? 0.1 : 1);
     v = state.mode === 'rotate' ? Math.round(v * 10) / 10 : Math.round(v * 100) / 100;
-    if (state.mode === 'scale') v = Math.max(0.01, v);
+    if (state.mode === 'scale') {
+      v = Math.max(0.01, v);
+      // same snapping as the handles: the box scales about the middle of its bottom
+      const size0 = scrub.box0.max.getComponent(i) - scrub.box0.min.getComponent(i);
+      const fixed = scrub.box0.getCenter(new THREE.Vector3()); fixed.z = scrub.box0.min.z;
+      const axis = ['x', 'y', 'z'][i];
+      const s = new THREE.Vector3(1, 1, 1);
+      if (state.lockRatio) s.setScalar(v / size0); else s[axis] = v / size0;
+      resizeSnap(scrub.box0, fixed, s, state.lockRatio ? 'xyz' : axis, axis, state.lockRatio, scrub.targets);
+      v = s[axis] * size0;
+    }
     setField(i, v);
-    inp.value = v;
+    inp.value = +v.toFixed(2);
   });
   const end = (e) => {
     if (!scrub) return;
     const s = scrub; scrub = null;
     inp.classList.remove('scrub');
+    hideSnapGuide();
     try { inp.releasePointerCapture(e.pointerId); } catch { /* already released */ }
     if (!s.moved) { inp.focus(); inp.select(); } else refreshAll();
   };
@@ -2396,6 +2463,27 @@ const COMMANDS = {
   'export-stl': () => exportAs('stl'), 'export-obj': () => exportAs('obj'), 'export-3mf': () => exportAs('3mf'),
   bambu: openInBambu, 'locate-bambu': locateBambu, exit: () => window.close(),
 };
+// Alt also means "no snapping" while held, so the menu only opens on a short tap with nothing else going on
+let altTap = 0, mouseHeld = false;
+window.addEventListener('keydown', (e) => {
+  if (e.key !== 'Alt') { altTap = 0; return; }
+  if (!e.repeat) altTap = mouseHeld || e.target.matches('input, select, textarea') || !$('#modal').classList.contains('hidden') ? 0 : performance.now();
+});
+window.addEventListener('keyup', (e) => {
+  if (e.key !== 'Alt') return;
+  e.preventDefault();
+  if (altTap && performance.now() - altTap < 400) menu.classList.toggle('hidden');
+  altTap = 0;
+});
+window.addEventListener('pointerdown', () => { mouseHeld = true; altTap = 0; }, true);
+window.addEventListener('pointerup', () => { mouseHeld = false; }, true);
+window.addEventListener('wheel', () => { altTap = 0; }, true);
+window.addEventListener('blur', () => { altTap = 0; mouseHeld = false; });
+$('#snapBtn').onclick = () => {
+  state.snapObjects = !state.snapObjects;
+  saveSettings(); syncSnapBtn(); buildRibbon();
+  toast(state.snapObjects ? 'Snapping on' : 'Snapping off');
+};
 menu.querySelectorAll('[data-cmd]').forEach((b) => b.onclick = () => { menu.classList.add('hidden'); COMMANDS[b.dataset.cmd](); });
 $('#bambuBtn').onclick = openInBambu;
 $('#undoBtn').onclick = undo;
@@ -2455,8 +2543,8 @@ function showShortcuts() {
     'Mouse: left-drag empty space or middle-drag = orbit, right-drag = pan, wheel = zoom,',
     'drag an object = move it on the plate, Ctrl+click = multi-select,',
     'middle-click an object = center it (or the whole selection) at X 0, Y 0.',
-    'Moving snaps to nearby objects (Modify › Snap to objects); hold Alt to move freely.',
-    'Scale handles stretch only the side you pull; hold Alt to stretch both sides.',
+    'Moving and resizing snap to nearby objects (magnet button, bottom right); hold Alt to switch it off.',
+    'Scale handles stretch only the side you pull; hold Shift to stretch both sides.',
     'Double-click an object = center the view on it.',
   ].join('\n'), ['OK']);
 }
@@ -2483,7 +2571,7 @@ window.addEventListener('keydown', (e) => {
     case 'end': dropSel(); break;
     case 'pageup': e.preventDefault(); liftBy(e.shiftKey ? 10 : 1); break;
     case 'pagedown': e.preventDefault(); liftBy(-(e.shiftKey ? 10 : 1)); break;
-    case 'alt': e.preventDefault(); menu.classList.toggle('hidden'); break;
+    case 'alt': e.preventDefault(); break; // the menu opens on a quick tap (see below)
     case 'arrowleft': case 'arrowright': case 'arrowup': case 'arrowdown': {
       if (!state.selection.length) return;
       e.preventDefault();
@@ -2545,6 +2633,7 @@ if (api.platform === 'darwin') {
   if (typeof s.snap === 'number') state.snap = s.snap;
   if (typeof s.keepOnPlate === 'boolean') state.keepOnPlate = s.keepOnPlate;
   if (typeof s.snapObjects === 'boolean') state.snapObjects = s.snapObjects;
+  syncSnapBtn();
   buildPlate();
   homeView();
   resize();

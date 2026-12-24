@@ -29,7 +29,8 @@ packager({
     InternalName: 'Meshwerk',
     OriginalFilename: 'Meshwerk.exe',
   },
-  ignore: (p) => p !== '' && !keep.some((re) => re.test(p.replace(/\\/g, '/'))),
+  // never pack sync "conflict" copies (dist/app (conflict from …).js and the like)
+  ignore: (p) => p !== '' && (/\(conflict from /i.test(p) || !keep.some((re) => re.test(p.replace(/\\/g, '/')))),
 }).then((dirs) => {
   console.log('Packaged:', dirs.join(', '));
   // sign the app with the local Meshwerk certificate (skipped where it isn't installed)
