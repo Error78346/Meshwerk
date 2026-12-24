@@ -8,11 +8,11 @@ import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, MeshBVH } fro
 import { ICONS } from './icons.js';
 import { SHAPES, makeShape, loadFont, makeText, getFont } from './shapes.js';
 import { fontPicker, lastFont } from './fontpicker.js';
-import { initBore, openBore, boreHover, boreClick, hideBore, boreGhost } from './bore.js';
+import { initBore, openBore, boreHover, boreClick, hideBore, boreGhost, resizeBored, redrill, copyBore } from './bore.js';
 import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
 import { unzipSync } from 'fflate';
-import { initShapeParams, openShapeSettings, hasParams, isLinked, syncLinked } from './shapeparams.js';
+import { initShapeParams, openShapeSettings, hasParams, isLinked, syncLinked, scaleParams } from './shapeparams.js';
 import { flattenAppearance, hasAppearance, materialsOf, setEmissive, setWireframe, appearanceOf, textureBytes } from './appearance.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
@@ -555,6 +555,7 @@ function restore(snap) {
   setSelection(snap.selection.filter((m) => state.objects.includes(m)));
   markDirty();
   refreshAll();
+  for (const m of state.objects) redrill(m);
 }
 function undo() { if (!undoStack.length || state.busy) return; redoStack.push(snapshot()); restore(undoStack.pop()); }
 function redo() { if (!redoStack.length || state.busy) return; undoStack.push(snapshot()); restore(redoStack.pop()); }
@@ -833,6 +834,11 @@ function finishTransform(starts, delta, mode = 'other') {
     const m = s.m;
     m.matrixAutoUpdate = true;
     const M = delta.clone().multiply(s.M);
+    // a drilled object that is being scaled cuts its holes again at their own size (lid boxes do that below)
+    if (!isLinked(m) && resizeBored(m, s.M, M)) {
+      if (mode !== 'translate' && state.keepOnPlate && s.onPlate) dropToPlate([m]);
+      continue;
+    }
     // shear or mirror? bake into the mesh, otherwise just decompose.
     M.decompose(pos, quat, scl);
     const recomposed = new THREE.Matrix4().compose(pos, quat, scl);
@@ -1019,6 +1025,7 @@ function relink(meshes) {
     const g = m.geometry.clone();
     g.userData = { ...m.geometry.userData, params: { ...params, link: ids.get(params.link) } };
     prepGeometry(g);
+    copyBore(m.geometry, g);
     m.geometry = g;
   }
 }
@@ -2698,6 +2705,8 @@ Object.assign(window.__forge, { openAdd, openLibrary, openImageOptions, liftBy, 
 initBore({
   state, scene, panel, setTool, toast, busy, job, localItem, itemTransfers, geometryFromArrays, createObject, inherit, pushUndo,
   removeObjects, addObjects, worldBox, requestRender, inlaysOf, snapReach, snapping: () => state.snapObjects && !altDown,
+  setSelection, refreshAll, flipWinding, scaleParams,
+  plain: (m) => { if (hasAppearance(m)) { m.material = makeMaterial(m.userData.color); delete m.userData.appearance; } },
 });
 Object.assign(window.__forge, { openBore });
 

@@ -2,6 +2,7 @@
 // instead of only scaling it. The shape is rebuilt in place; object scaling is folded into the numbers.
 import * as THREE from 'three';
 import { SHAPES, makeShape } from './shapes.js';
+import { rebored, redrill } from './bore.js';
 
 let ctx = null;
 export function initShapeParams(context) { ctx = context; }
@@ -15,6 +16,15 @@ function effectiveParams(m) {
   const out = { ...p };
   for (const [key, , axis] of SHAPES[kind].fields) if (axis) out[key] = p[key] * by[axis];
   return { kind, p: out };
+}
+
+// the stored numbers of a shape after it was scaled by s
+export function scaleParams(params, s) {
+  const x = Math.abs(s.x), y = Math.abs(s.y), z = Math.abs(s.z);
+  const by = { x, y, z, xy: (x + y) / 2, xyz: (x + y + z) / 3 };
+  const out = { ...params };
+  for (const [key, , axis] of SHAPES[params.kind].fields) if (axis) out[key] = params[key] * by[axis];
+  return out;
 }
 
 // ---------- linked pairs (a box and its lid) ----------
@@ -149,11 +159,13 @@ function rebuild(m, kind, p, refresh = true) {
   ctx.prepGeometry(g); // centre on its bounding box + BVH, like every object
   // an object that came from a Bambu project must not look unchanged after this
   if (old.userData && old.userData.bbl) g.userData.bbl = { ...old.userData.bbl, changed: true };
+  const drilled = rebored(m, old, g); // holes keep their size on the new shape
   m.geometry = g;
   m.matrixAutoUpdate = true;
   m.scale.set(1, 1, 1);
   m.updateMatrixWorld(true);
   if (wasOnPlate) ctx.dropToPlate([m]);
   else { const b = ctx.worldBox([m]); if (b.min.z < 0) { m.position.z -= b.min.z; m.updateMatrixWorld(true); } }
+  if (drilled) redrill(m);
   if (refresh) ctx.refreshAll();
 }
