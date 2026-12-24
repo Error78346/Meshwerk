@@ -4,6 +4,9 @@ const s = (d) => `<svg viewBox="0 0 24 24">${d}</svg>`;
 export const ICONS = {
   cube: s('<path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/>'),
   box: s('<path d="M3 10v8l9 4 9-4v-8M3 10l9 4 9-4-9-4zM12 14v8M3 6l9-4 9 4"/>'),
+  boxlid: s('<path d="M4 13v6l8 3 8-3v-6M4 13l8 3 8-3-8-3zM12 16v6M3 7l9 3 9-3-9-3z"/><circle cx="12" cy="4" r="1.6"/>'),
+  roundbox: s('<ellipse cx="12" cy="8" rx="9" ry="3.5"/><ellipse cx="12" cy="8" rx="6.5" ry="2.2"/><path d="M3 8v9c0 2 4 3.5 9 3.5s9-1.5 9-3.5V8"/>'),
+  roundlid: s('<path d="M4 12v6c0 1.8 3.6 3 8 3s8-1.2 8-3v-6"/><ellipse cx="12" cy="12" rx="8" ry="2.8"/><ellipse cx="12" cy="6.5" rx="9" ry="2.6"/><circle cx="12" cy="3" r="1.6"/>'),
   cylinder: s('<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/>'),
   sphere: s('<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><path d="M12 3c-3 3-3 15 0 18"/>'),
   cone: s('<path d="M12 2L4 19M12 2l8 17"/><ellipse cx="12" cy="19" rx="8" ry="3"/>'),

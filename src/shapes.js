@@ -23,10 +23,9 @@ function starShape(outer, inner, points) {
   return sh;
 }
 
-// ---------- box (open container) with an optional lid ----------
-const LID_GAP = 5; // space between the box and its lid as they lie on the plate
-
-// rounded rectangle, counter-clockwise, centred on 0,0
+// ---------- boxes: square or round, open or with a separate lid ----------
+// A lid box is TWO objects (part 'box' and part 'lid') that share a link id and the same numbers, so a
+// change to one rebuilds both (see shapeparams.js).
 function roundedRect(w, d, r) {
   r = Math.max(0, Math.min(r, w / 2, d / 2));
   const hw = w / 2, hd = d / 2;
@@ -43,54 +42,166 @@ function roundedRect(w, d, r) {
   if (pts[0].distanceTo(pts[pts.length - 1]) < 1e-6) pts.pop();
   return pts;
 }
+const circlePoints = (d, n = 96) => Array.from({ length: n }, (_, i) => new THREE.Vector2(Math.cos(i / n * Math.PI * 2) * d / 2, Math.sin(i / n * Math.PI * 2) * d / 2));
+// the box's footprint, pulled in by `inset` mm
+const footprint = (p, round, inset) => (round ? circlePoints(p.diameter - 2 * inset) : roundedRect(p.width - 2 * inset, p.depth - 2 * inset, p.radius - inset));
 
-// One closed solid: a slab (outline `base`, up to height t) carrying a ring wall (outer / inner) up to z = top.
-// The box is a floor with its wall; the lid is its top plate with the lip that fits inside the box.
-function cupTriangles(out, base, outer, inner, t, top, cx) {
-  const tri = (a, b, c) => out.push(a.x + cx, a.y, a.z, b.x + cx, b.y, b.z, c.x + cx, c.y, c.z);
+// triangle soup builder for closed solids made of flat caps, walls and lofts (all outlines counter-clockwise)
+function solid() {
+  const out = [];
+  const tri = (a, b, c) => out.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
   const at = (p, z) => new THREE.Vector3(p.x, p.y, z);
-  const wall = (ring, z0, z1, outward) => {
-    ring.forEach((p, i) => {
-      const q = ring[(i + 1) % ring.length];
-      const [a, b] = outward ? [p, q] : [q, p];
-      tri(at(a, z0), at(b, z0), at(b, z1));
-      tri(at(a, z0), at(b, z1), at(a, z1));
-    });
+  // sides between two outlines with the same number of points
+  const loft = (r0, z0, r1, z1, outward = true) => {
+    for (let i = 0; i < r0.length; i++) {
+      const j = (i + 1) % r0.length;
+      const a = at(r0[i], z0), b = at(r0[j], z0), c = at(r1[j], z1), d = at(r1[i], z1);
+      if (outward) { tri(a, b, c); tri(a, c, d); } else { tri(b, a, d); tri(b, d, c); }
+    }
   };
-  const cap = (ring, hole, z, up) => {
-    const contour = ring.slice(), holes = hole ? [hole.slice().reverse()] : [];
-    const faces = THREE.ShapeUtils.triangulateShape(contour, holes);
-    const all = contour.concat(...holes);
+  const cap = (ring, holes, z, up) => {
+    const contour = ring.slice(), hs = holes.map((h) => h.slice());
+    const faces = THREE.ShapeUtils.triangulateShape(contour, hs);
+    const all = contour.concat(...hs);
     for (const [i, j, k] of faces) {
       const a = all[i], b = all[j], c = all[k];
       const ccw = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 0;
       if (ccw === up) tri(at(a, z), at(b, z), at(c, z)); else tri(at(a, z), at(c, z), at(b, z));
     }
   };
-  cap(base, null, 0, false); // underside
-  if (base === outer) wall(outer, 0, top, true);
-  else { wall(base, 0, t, true); cap(base, outer, t, true); wall(outer, t, top, true); }
-  cap(outer, inner, top, true); // rim
-  wall(inner, t, top, false);
-  cap(inner, null, t, true); // floor of the cavity
+  const geometry = () => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
+    return g; // not indexed: computeVertexNormals gives crisp flat faces
+  };
+  return { tri, loft, cap, geometry, wall: (ring, z0, z1, outward) => loft(ring, z0, ring, z1, outward) };
 }
 
-function makeBox(p) {
-  const out = [];
-  const outer = roundedRect(p.width, p.depth, p.radius);
-  const inner = roundedRect(p.innerWidth, p.innerDepth, p.radius - p.wall);
-  cupTriangles(out, outer, outer, inner, p.floor, p.height, 0);
-  if (p.lid) {
-    // lid lies beside the box, top plate down and lip up, ready to print
-    const lw = p.innerWidth - 2 * p.clearance, ld = p.innerDepth - 2 * p.clearance;
-    const lipWall = Math.min(p.wall, lw / 2 - 0.5, ld / 2 - 0.5);
-    const r = p.radius - p.wall - p.clearance;
-    cupTriangles(out, roundedRect(p.width, p.depth, p.radius), roundedRect(lw, ld, r), roundedRect(lw - 2 * lipWall, ld - 2 * lipWall, r - lipWall),
-      p.lidTop, p.lidTop + p.lip, p.width + LID_GAP);
+// open container: underside, outer wall, rim, inner wall, floor
+function cup(s, outer, inner, floor, top) {
+  s.cap(outer, [], 0, false);
+  s.wall(outer, 0, top, true);
+  s.cap(outer, [inner], top, true);
+  s.wall(inner, floor, top, false);
+  s.cap(inner, [], floor, true);
+}
+
+// handles: each one closes the lid's top face (at height z) around itself
+export const HANDLES = [['none', 'No handle'], ['ball', 'Ball knob'], ['bar', 'Bar handle'], ['square', 'Square knob'], ['round', 'Round knob']];
+function handle(s, p, top, z) {
+  const S = p.handleSize, H = p.handleHeight;
+  if (p.handle === 'square' || p.handle === 'round') {
+    // a stem with a wider cap on it
+    const make = (d) => (p.handle === 'round' ? circlePoints(d, 64) : roundedRect(d, d, 0));
+    const stem = make(S * 0.42), cap = make(S), under = z + H * 0.7;
+    s.cap(top, [stem], z, true);
+    s.wall(stem, z, under, true);
+    s.cap(cap, [stem], under, false);
+    s.wall(cap, under, z + H, true);
+    s.cap(cap, [], z + H, true);
+  } else if (p.handle === 'ball') {
+    const R = S / 2, a0 = -Math.asin(0.8), zc = z + 0.8 * R, rings = 18;
+    let prev = circlePoints(1.2 * R, 48), pz = z;
+    s.cap(top, [prev], z, true);
+    for (let k = 1; k < rings; k++) {
+      const a = a0 + (Math.PI / 2 - a0) * (k / rings);
+      const ring = circlePoints(2 * R * Math.cos(a), 48), rz = zc + R * Math.sin(a);
+      s.loft(prev, pz, ring, rz);
+      prev = ring; pz = rz;
+    }
+    const pole = new THREE.Vector3(0, 0, zc + R);
+    for (let i = 0; i < prev.length; i++) { const u = prev[i], v = prev[(i + 1) % prev.length]; s.tri(new THREE.Vector3(u.x, u.y, pz), new THREE.Vector3(v.x, v.y, pz), pole); }
+  } else if (p.handle === 'bar') {
+    // a round rod bent into an arch, both ends standing on the lid
+    const r = Math.max(0.8, Math.min(S * 0.09, H * 0.22));
+    const a = S / 2 - r, h = H - r, c = Math.max(r * 1.3, Math.min(a, h) * 0.6);
+    const path = [{ x: -a, z: 0, tx: 0, tz: 1 }];
+    for (let i = 0; i <= 10; i++) { const t = Math.PI - (i / 10) * (Math.PI / 2); path.push({ x: -a + c + c * Math.cos(t), z: h - c + c * Math.sin(t), tx: Math.sin(t), tz: -Math.cos(t) }); }
+    for (let i = 0; i <= 10; i++) { const t = Math.PI / 2 - (i / 10) * (Math.PI / 2); path.push({ x: a - c + c * Math.cos(t), z: h - c + c * Math.sin(t), tx: Math.sin(t), tz: -Math.cos(t) }); }
+    path.push({ x: a, z: 0, tx: 0, tz: -1 });
+    const n = 24;
+    // cross-section: e1 = +Y, e2 = tangent x e1
+    const ring = (q) => Array.from({ length: n }, (_, i) => {
+      const t = i / n * Math.PI * 2, sn = r * Math.sin(t);
+      return new THREE.Vector3(q.x - q.tz * sn, r * Math.cos(t), z + q.z + q.tx * sn);
+    });
+    const rings = path.map(ring);
+    const foot = (rg) => rg.map((v) => new THREE.Vector2(v.x, v.y));
+    s.cap(top, [foot(rings[0]), foot(rings[rings.length - 1])], z, true);
+    for (let k = 0; k + 1 < rings.length; k++) {
+      const A = rings[k], B = rings[k + 1];
+      if (A[0].distanceTo(B[0]) < 1e-6) continue;
+      for (let i = 0; i < n; i++) { const j = (i + 1) % n; s.tri(A[i], A[j], B[j]); s.tri(A[i], B[j], B[i]); }
+    }
+  } else s.cap(top, [], z, true);
+}
+
+function makeBox(p, round) {
+  const s = solid();
+  const outer = footprint(p, round, 0);
+  if (p.part !== 'lid') { cup(s, outer, footprint(p, round, p.wall), p.floor, p.height); return s.geometry(); }
+  const lipOut = footprint(p, round, p.wall + p.clearance);
+  const lipWall = Math.min(p.wall, (round ? p.diameter : Math.min(p.width, p.depth)) / 2 - p.wall - p.clearance - 0.5);
+  const lipIn = footprint(p, round, p.wall + p.clearance + Math.max(0.4, lipWall));
+  if (p.handle === 'none') {
+    // no handle: lies top-down with the lip up, ready to print
+    s.cap(outer, [], 0, false); s.wall(outer, 0, p.lidTop, true); s.cap(outer, [lipOut], p.lidTop, true);
+    s.wall(lipOut, p.lidTop, p.lidTop + p.lip, true); s.cap(lipOut, [lipIn], p.lidTop + p.lip, true);
+    s.wall(lipIn, p.lidTop, p.lidTop + p.lip, false); s.cap(lipIn, [], p.lidTop, true);
+  } else {
+    // with a handle: the way it sits on the box, lip down and handle up
+    const top = p.lip + p.lidTop;
+    s.cap(lipOut, [lipIn], 0, false); s.wall(lipOut, 0, p.lip, true); s.wall(lipIn, 0, p.lip, false);
+    s.cap(lipIn, [], p.lip, false); s.cap(outer, [lipOut], p.lip, false); s.wall(outer, p.lip, top, true);
+    handle(s, p, outer, top);
   }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
-  return g; // not indexed: computeVertexNormals gives crisp flat faces
+  return s.geometry();
+}
+
+// fields / limits shared by the four box shapes
+function boxShape(label, round, pair) {
+  const size = round
+    ? [['diameter', 'Outer Ø', 'xy'], ['innerDiameter', 'Inner Ø', 'xy'], ['height', 'Height', 'z']]
+    : [['width', 'Outer width', 'x'], ['depth', 'Outer depth', 'y'], ['height', 'Height', 'z'], ['innerWidth', 'Inner width', 'x'], ['innerDepth', 'Inner depth', 'y']];
+  const fields = [...size, ['wall', 'Wall thickness', 'xy'], ['floor', 'Floor thickness', 'z']];
+  if (!round) fields.push(['radius', 'Corner radius', 'xy', 0]);
+  if (pair) fields.push(['lidTop', 'Lid thickness', 'z'], ['lip', 'Lid lip height', 'z'], ['clearance', 'Lid fit gap', null, 0],
+    ['handle', 'Lid handle', null, 0, 'select', HANDLES], ['handleSize', 'Handle width', 'xy'], ['handleHeight', 'Handle height', 'z']);
+  const base = round ? { diameter: 40, innerDiameter: 36, height: 25 } : { width: 40, depth: 30, height: 20, innerWidth: 36, innerDepth: 26, radius: 3 };
+  return {
+    label, pair,
+    defaults: { ...base, wall: 2, floor: 2, ...(pair ? { lidTop: 2, lip: 4, clearance: 0.2, handle: 'ball', handleSize: 12, handleHeight: 10, part: 'box' } : {}) },
+    fields,
+    // what stretching a linked box / lid with the scale handles changes (walls and fit stay as they are)
+    stretch: { box: { width: 'x', depth: 'y', diameter: 'xy', height: 'z' }, lid: { width: 'x', depth: 'y', diameter: 'xy', lidTop: 'z', lip: 'z', handleHeight: 'z' } },
+    hide: (p) => (p.handle === 'none' ? ['handleSize', 'handleHeight'] : p.handle === 'ball' ? ['handleHeight'] : []),
+    // outer = inner + 2 * wall; changing an outer size keeps the wall
+    link(p, changed) {
+      let small;
+      if (round) {
+        p.diameter = Math.max(4, p.diameter);
+        if (changed === 'innerDiameter') p.wall = (p.diameter - Math.min(Math.max(2, p.innerDiameter), p.diameter - 2 * MIN_WALL)) / 2;
+        small = p.diameter;
+      } else {
+        p.width = Math.max(4, p.width); p.depth = Math.max(4, p.depth);
+        if (changed === 'innerWidth') p.wall = (p.width - Math.min(Math.max(2, p.innerWidth), p.width - 2 * MIN_WALL)) / 2;
+        if (changed === 'innerDepth') p.wall = (p.depth - Math.min(Math.max(2, p.innerDepth), p.depth - 2 * MIN_WALL)) / 2;
+        small = Math.min(p.width, p.depth);
+      }
+      p.wall = Math.min(Math.max(MIN_WALL, p.wall), small / 2 - 1);
+      if (round) p.innerDiameter = p.diameter - 2 * p.wall;
+      else { p.innerWidth = p.width - 2 * p.wall; p.innerDepth = p.depth - 2 * p.wall; p.radius = Math.min(Math.max(0, p.radius), small / 2); }
+      p.height = Math.max(1, p.height);
+      p.floor = Math.min(Math.max(MIN_WALL, p.floor), p.height - 0.2);
+      if (!pair) return;
+      p.clearance = Math.min(Math.max(0, p.clearance), (small - 2 * p.wall) / 4);
+      p.lidTop = Math.max(MIN_WALL, p.lidTop);
+      p.lip = Math.min(Math.max(0.4, p.lip), Math.max(0.4, p.height - p.floor));
+      p.handleSize = Math.min(Math.max(4, p.handleSize), Math.max(4, small * 0.9));
+      p.handleHeight = Math.max(3, p.handleHeight);
+    },
+    make: (p) => makeBox(p, round),
+  };
 }
 
 // Every primitive is built from named dimensions (mm). fields drive the Shape settings panel;
@@ -104,32 +215,10 @@ export const SHAPES = {
     link(p) { p.radius = Math.min(Math.max(0, p.radius), Math.min(p.width, p.depth, p.height) / 2 - 0.01); },
     make: (p) => p.radius > 0.01 ? new RoundedBoxGeometry(p.width, p.depth, p.height, 6, p.radius) : new THREE.BoxGeometry(p.width, p.depth, p.height),
   },
-  box: {
-    label: 'Box',
-    defaults: { lid: true, width: 40, depth: 30, height: 20, innerWidth: 36, innerDepth: 26, wall: 2, floor: 2, radius: 3, lidTop: 2, lip: 4, clearance: 0.2 },
-    fields: [['lid', 'With a lid', null, 0, 'bool'],
-      ['width', 'Outer width', 'x'], ['depth', 'Outer depth', 'y'], ['height', 'Height', 'z'],
-      ['innerWidth', 'Inner width', 'x'], ['innerDepth', 'Inner depth', 'y'], ['wall', 'Wall thickness', 'xy'], ['floor', 'Floor thickness', 'z'],
-      ['radius', 'Corner radius', 'xy', 0], ['lidTop', 'Lid thickness', 'z'], ['lip', 'Lid lip height', 'z'], ['clearance', 'Lid fit gap', null, 0]],
-    lidOnly: ['lidTop', 'lip', 'clearance'],
-    // outer = inner + 2 * wall; changing an outer size keeps the wall
-    link(p, changed) {
-      const small = () => Math.min(p.width, p.depth);
-      if (changed === 'innerWidth') { p.innerWidth = Math.min(Math.max(2, p.innerWidth), p.width - 2 * MIN_WALL); p.wall = (p.width - p.innerWidth) / 2; }
-      else if (changed === 'innerDepth') { p.innerDepth = Math.min(Math.max(2, p.innerDepth), p.depth - 2 * MIN_WALL); p.wall = (p.depth - p.innerDepth) / 2; }
-      p.width = Math.max(4, p.width); p.depth = Math.max(4, p.depth); p.height = Math.max(1, p.height);
-      p.wall = Math.min(Math.max(MIN_WALL, p.wall), small() / 2 - 1);
-      p.innerWidth = p.width - 2 * p.wall; p.innerDepth = p.depth - 2 * p.wall;
-      p.floor = Math.min(Math.max(MIN_WALL, p.floor), p.height - 0.2);
-      p.radius = Math.min(Math.max(0, p.radius), small() / 2);
-      p.clearance = Math.min(Math.max(0, p.clearance), Math.min(p.innerWidth, p.innerDepth) / 4);
-      p.lidTop = Math.max(MIN_WALL, p.lidTop);
-      p.lip = Math.min(Math.max(0.4, p.lip), Math.max(0.4, p.height - p.floor));
-    },
-    // the lid sits to the right of the box, so the middle of the whole thing is this far from the box's
-    offset: (p) => (p.lid ? (p.width + LID_GAP) / 2 : 0),
-    make: makeBox,
-  },
+  box: boxShape('Box', false, false),
+  boxlid: boxShape('Box + lid', false, true),
+  roundbox: boxShape('Round box', true, false),
+  roundlid: boxShape('Round + lid', true, true),
   cylinder: {
     label: 'Cylinder',
     defaults: { diameter: 20, height: 20, sides: 96 },

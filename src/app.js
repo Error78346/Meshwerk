@@ -11,7 +11,7 @@ import { fontPicker, lastFont } from './fontpicker.js';
 import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
 import { unzipSync } from 'fflate';
-import { initShapeParams, openShapeSettings, hasParams } from './shapeparams.js';
+import { initShapeParams, openShapeSettings, hasParams, isLinked, syncLinked } from './shapeparams.js';
 import { flattenAppearance, hasAppearance, materialsOf, setEmissive, setWireframe, appearanceOf, textureBytes } from './appearance.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
@@ -600,7 +600,7 @@ function updateGizmo() {
 // flush edges (min to min, max to max), centres lined up, stacked on top; and its bottom to the plate.
 // Resizing snaps too (resizeSnap). The magnet button turns snapping on/off; holding Alt switches it
 // off until you let go. A green outline shows the face or line it snapped to.
-let altDown = false, shiftDown = false, lastPointer = null;
+let altDown = false, ctrlDown = false, lastPointer = null;
 function setAlt(on) {
   if (on === altDown) return;
   altDown = on;
@@ -613,16 +613,17 @@ function syncSnapBtn() {
   b.classList.toggle('active', state.snapObjects && !altDown);
   b.title = state.snapObjects ? 'Snapping is on (hold Alt to switch it off)' : 'Snapping is off (click to turn it on)';
 }
-window.addEventListener('keydown', (e) => { if (e.key === 'Alt') setAlt(true); if (e.key === 'Shift') shiftDown = true; }, true);
-window.addEventListener('keyup', (e) => { if (e.key === 'Alt') setAlt(false); if (e.key === 'Shift') shiftDown = false; }, true);
-window.addEventListener('blur', () => { setAlt(false); shiftDown = false; });
-for (const t of ['pointerdown', 'pointermove', 'pointerup']) window.addEventListener(t, (e) => { setAlt(e.altKey); shiftDown = e.shiftKey; lastPointer = { x: e.clientX, y: e.clientY }; }, true);
+window.addEventListener('keydown', (e) => { if (e.key === 'Alt') setAlt(true); if (e.key === 'Control') ctrlDown = true; }, true);
+window.addEventListener('keyup', (e) => { if (e.key === 'Alt') setAlt(false); if (e.key === 'Control') ctrlDown = false; }, true);
+window.addEventListener('blur', () => { setAlt(false); ctrlDown = false; });
+for (const t of ['pointerdown', 'pointermove', 'pointerup']) window.addEventListener(t, (e) => { setAlt(e.altKey); ctrlDown = e.ctrlKey || e.metaKey; lastPointer = { x: e.clientX, y: e.clientY }; }, true);
 const snapGuide = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: ACCENT, depthTest: false, transparent: true }));
 snapGuide.renderOrder = 7; snapGuide.visible = false; snapGuide.frustumCulled = false;
 scene.add(snapGuide);
 function snapTargets(moving) {
   const skip = new Set(moving);
-  return state.objects.filter((o) => o.visible && !skip.has(o)).map((o) => worldBox([o]));
+  const links = new Set(state.mode === 'scale' ? moving.filter(isLinked).map((o) => o.geometry.userData.params.link) : []);
+  return state.objects.filter((o) => o.visible && !skip.has(o) && !(isLinked(o) && links.has(o.geometry.userData.params.link))).map((o) => worldBox([o]));
 }
 // how far (mm) counts as "close": about 10 screen pixels at the current zoom
 function snapReach() {
@@ -724,7 +725,7 @@ transform.addEventListener('mouseDown', () => {
   drag.side = state.mode === 'scale' ? grabbedSide(transform.axis) : null;
 });
 // Scale handle on one axis: which end did you grab? The opposite face then stays put, so only the side
-// you pull grows (hold Shift to stretch both sides from the middle).
+// you pull grows (hold Ctrl to stretch both sides from the middle).
 function grabbedSide(axis) {
   if (!['X', 'Y', 'Z'].includes(axis)) return null;
   const ax = axis.toLowerCase();
@@ -770,13 +771,13 @@ transform.addEventListener('objectChange', () => {
     if (fix.lengthSq()) { pivot.position.add(fix); pivot.updateMatrixWorld(true); }
   }
   // one axis handle: the face follows the mouse 1:1 (the library's own factor is a ratio measured from the
-  // centre to the handle tip, so the face moved slower than the mouse). Shift = both sides, each 1:1.
+  // centre to the handle tip, so the face moved slower than the mouse). Ctrl = both sides, each 1:1.
   if (state.mode === 'scale' && drag.side) {
     const { ax, sign, plane, hit0 } = drag.side;
     const hit = hit0 && lastPointer ? pointerOnPlane(lastPointer, plane) : null;
     const moved = (hit ? hit[ax] - hit0[ax] : transform.pointEnd[ax] - transform.pointStart[ax]) * sign;
     const size0 = Math.max(1e-6, drag.box0.max[ax] - drag.box0.min[ax]);
-    const f = Math.max(0.01 / size0, (size0 + moved * (shiftDown ? 2 : 1)) / size0);
+    const f = Math.max(0.01 / size0, (size0 + moved * (ctrlDown ? 2 : 1)) / size0);
     if (state.lockRatio) pivot.scale.set(f, f, f);
     else { pivot.scale.set(1, 1, 1); pivot.scale[ax] = f; }
     pivot.updateMatrixWorld(true);
@@ -789,7 +790,7 @@ transform.addEventListener('objectChange', () => {
   if (state.mode === 'scale') {
     // one-sided stretch: the far face (and the bottom) stay where they were; otherwise the middle stays
     const fixed = drag.p0.clone();
-    if (drag.side && !shiftDown) {
+    if (drag.side && !ctrlDown) {
       fixed[drag.side.ax] = drag.side.anchor;
       if (drag.side.ax !== 'z') fixed.z = drag.box0.min.z; // locked: grows up, not into the plate
     }
@@ -804,6 +805,8 @@ transform.addEventListener('objectChange', () => {
     s.m.matrixAutoUpdate = false;
     s.m.matrix.copy(M); s.m.matrixWorld.copy(M);
   }
+  // a box or lid being stretched: the other half follows as you drag
+  if (state.mode === 'scale') syncLinked(state.selection, (m) => new THREE.Vector3().setFromMatrixScale(m.matrix), false);
   refreshSizeFields();
   requestRender();
 });
@@ -833,7 +836,8 @@ function finishTransform(starts, delta, mode = 'other') {
     M.decompose(pos, quat, scl);
     const recomposed = new THREE.Matrix4().compose(pos, quat, scl);
     const shear = !matricesClose(recomposed, M) || M.determinant() < 0;
-    if (shear) {
+    // (a linked box / lid is rebuilt from its numbers below, so it keeps its turn instead of being baked)
+    if (shear && !isLinked(m)) {
       m.position.set(0, 0, 0); m.quaternion.identity(); m.scale.set(1, 1, 1); m.updateMatrixWorld(true);
       // M maps local->world; bake(m, M) applies M * identity
       bake(m, M);
@@ -845,6 +849,7 @@ function finishTransform(starts, delta, mode = 'other') {
     // rotate/scale keep a plate-resting object on the plate, if "Keep objects on plate" is on
     if (mode !== 'translate' && state.keepOnPlate && s.onPlate) dropToPlate([m]);
   }
+  if (mode !== 'translate') syncLinked(starts.map((s) => s.m), (m) => m.scale, true);
   updateGizmo();
   refreshAll();
 }
@@ -985,11 +990,34 @@ function needSel(n = 1, msg) {
 
 function insertShape(kind) {
   pushUndo();
+  if (SHAPES[kind].pair) {
+    // two separate objects that share their numbers
+    const link = newLink();
+    const [box, lid] = ['box', 'lid'].map((part) => createObject(makeShape(kind, { part, link }), { name: part === 'box' ? 'Box' : 'Lid' }));
+    addObjects([box]);
+    addObjects([lid]);
+    setSelection([box]);
+    return;
+  }
   const g = makeShape(kind);
   const m = createObject(g, { name: SHAPES[kind].label });
   addObjects([m]);
 }
 
+const newLink = () => Math.random().toString(36).slice(2, 10);
+// copies of a box + lid are linked to each other, not to the originals
+function relink(meshes) {
+  const ids = new Map();
+  for (const m of meshes) {
+    if (!isLinked(m)) continue;
+    const params = m.geometry.userData.params;
+    if (!ids.has(params.link)) ids.set(params.link, newLink());
+    const g = m.geometry.clone();
+    g.userData = { ...m.geometry.userData, params: { ...params, link: ids.get(params.link) } };
+    prepGeometry(g);
+    m.geometry = g;
+  }
+}
 function duplicate() {
   if (!needSel()) return;
   pushUndo();
@@ -1005,6 +1033,7 @@ function duplicate() {
     c.updateMatrixWorld(true);
     return c;
   });
+  relink(clones);
   addObjects(clones, { place: false });
 }
 
@@ -2549,7 +2578,7 @@ function showShortcuts() {
     'drag an object = move it on the plate, Ctrl+click = multi-select,',
     'middle-click an object = center it (or the whole selection) at X 0, Y 0.',
     'Moving and resizing snap to nearby objects (magnet button, bottom right); hold Alt to switch it off.',
-    'Scale handles stretch only the side you pull; hold Shift to stretch both sides.',
+    'Scale handles stretch only the side you pull; hold Ctrl to stretch both sides.',
     'Double-click an object = center the view on it.',
   ].join('\n'), ['OK']);
 }

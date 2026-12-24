@@ -46,8 +46,8 @@ app.on('browser-window-created', (_e, win) => {
       log('handle drag with Alt:   ' + show(await size()) + '   (want x -10..about 44: no snap)');
       await fresh(45, true); await drag(await handleX(), 60);
       log('handle drag, locked:    ' + show(await size()) + '   (want x -10..45, y 55, z 55)');
-      await fresh(45, false); await drag(await handleX(), 60, ['shift']);
-      log('handle drag with Shift: ' + show(await size()) + '   (want both sides grow, right face 45)');
+      await fresh(45, false); await drag(await handleX(), 60, ['control']);
+      log('handle drag with Ctrl:  ' + show(await size()) + '   (want both sides grow, right face 45)');
 
       await fresh(20, false); await drag(await at('#sizeX'), 225);
       log('X box drag:             ' + show(await size()) + '   (want x -20..20: snapped to the neighbour)');
