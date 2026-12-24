@@ -2108,7 +2108,7 @@ const TABS = {
   insert: () => [
     btn(ICONS.add, 'Add', () => openAdd()),
     sep(),
-    ...Object.keys(SHAPES).map((k) => btn(ICONS[k], SHAPES[k].label, () => insertShape(k))),
+    ...Object.keys(SHAPES).filter((k) => !/box|lid/.test(k)).map((k) => btn(ICONS[k], SHAPES[k].label, () => insertShape(k))), // boxes are under More
     btn(ICONS.more, 'More', () => openLibrary()),
     sep(),
     btn(ICONS.text, 'Text', openText, state.tool === 'text'),
