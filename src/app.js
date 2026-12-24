@@ -8,6 +8,7 @@ import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, MeshBVH } fro
 import { ICONS } from './icons.js';
 import { SHAPES, makeShape, loadFont, makeText, getFont } from './shapes.js';
 import { fontPicker, lastFont } from './fontpicker.js';
+import { initBore, openBore, boreHover, boreClick, hideBore, boreGhost } from './bore.js';
 import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
 import { unzipSync } from 'fflate';
@@ -583,7 +584,7 @@ function setSelection(list) {
 }
 function updateGizmo() {
   const sel = state.selection;
-  if (!sel.length || state.tool === 'layflat') { transform.detach(); selBox.visible = false; requestRender(); return; }
+  if (!sel.length || state.tool === 'layflat' || state.tool === 'bore') { transform.detach(); selBox.visible = false; requestRender(); return; }
   const b = worldBox(sel);
   selBox.box.copy(b); selBox.visible = true;
   const c = new THREE.Vector3(); b.getCenter(c);
@@ -900,7 +901,7 @@ viewport.addEventListener('pointerdown', (ev) => {
 window.addEventListener('pointerup', (ev) => {
   if (ev.button !== 1 || !midDown) return;
   const d = midDown; midDown = null;
-  if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 4 || performance.now() - d.t > 600 || state.busy || state.tool === 'layflat') return;
+  if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 4 || performance.now() - d.t > 600 || state.busy || state.tool === 'layflat' || state.tool === 'bore') return;
   const hit = pick(ev); if (!hit) return;
   const group = state.selection.includes(hit.object) ? state.selection.slice() : [hit.object];
   if (group !== state.selection) setSelection(group);
@@ -919,6 +920,7 @@ viewport.addEventListener('pointerdown', (ev) => {
   if (transform.dragging || transform.axis) { controls.enabled = false; down = { x: ev.clientX, y: ev.clientY, gizmo: true }; return; } // gizmo has it
   const hit = pick(ev);
   down = { x: ev.clientX, y: ev.clientY, hit, moved: false };
+  if (state.tool === 'bore') { down = { x: ev.clientX, y: ev.clientY, moved: false, gizmo: true, bore: hit }; return; } // drag still orbits
   if (state.tool === 'layflat') {
     // clicking a face lays it flat; dragging empty space still orbits
     if (hit) { layFlat(hit); controls.enabled = false; } else down = { x: ev.clientX, y: ev.clientY, hit: null, moved: false, gizmo: true };
@@ -943,6 +945,7 @@ viewport.addEventListener('pointerdown', (ev) => {
 }, true);
 
 viewport.addEventListener('pointermove', (ev) => {
+  if (state.tool === 'bore' && ev.target === renderer.domElement && !ev.buttons && !state.busy) boreHover(pick(ev));
   if (!down) return;
   if (Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 3) down.moved = true;
   const d = down.drag;
@@ -963,6 +966,7 @@ window.addEventListener('pointerup', (ev) => {
   if (!down) { controls.enabled = true; return; }
   if (!down.gizmo && !down.moved && !down.hit && ev.target === renderer.domElement && state.tool !== 'layflat') setSelection([]);
   if (down.drag && down.drag.undoPushed) refreshAll();
+  if (down.bore && !down.moved && state.tool === 'bore') boreClick(down.bore);
   down = null;
   controls.enabled = true;
 });
@@ -1353,11 +1357,12 @@ function setTool(t) {
   // commit whatever is being typed in the panel before it goes away, and give the keyboard back
   if (panel.contains(document.activeElement)) document.activeElement.blur();
   state.tool = t;
+  if (t !== 'bore') hideBore();
   // panels that configure particular objects close by themselves when those are deselected
   state.toolTargets = ['shape', 'split', 'simplify', 'inlay'].includes(t) ? state.selection.slice() : null;
   splitPlane.visible = splitArrow.visible = false;
   panel.classList.toggle('hidden', !t || t === 'layflat');
-  renderer.domElement.style.cursor = t === 'layflat' ? 'crosshair' : '';
+  renderer.domElement.style.cursor = t === 'layflat' || t === 'bore' ? 'crosshair' : '';
   if (t === 'layflat') toast('Click the face that should sit on the plate (Esc to cancel)');
   updateGizmo();
   buildRibbon();
@@ -2036,15 +2041,15 @@ async function makeThumbnail() {
     cam.near = Math.max(0.5, dist / 2000); cam.far = dist + r * 4; cam.updateProjectionMatrix(); // huge models (e.g. a 349 m city area)
     cam.lookAt(c);
     const light = keyLight.clone(); cam.add(light); scene.add(cam);
-    const vis = [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible];
-    plateGroup.visible = selBox.visible = gizmo.visible = splitPlane.visible = splitArrow.visible = false;
+    const vis = [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible, boreGhost().visible];
+    plateGroup.visible = selBox.visible = gizmo.visible = splitPlane.visible = splitArrow.visible = boreGhost().visible = false;
     for (const m of state.selection) setEmissive(m, 0);
     renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear();
     renderer.render(scene, cam);
     const px = new Uint8Array(size * size * 4);
     renderer.readRenderTargetPixels(rt, 0, 0, size, size, px);
     renderer.setRenderTarget(null);
-    [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible] = vis;
+    [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible, boreGhost().visible] = vis;
     for (const m of state.selection) setEmissive(m, 0x0b3d1c);
     scene.remove(cam); rt.dispose();
     const canvas = new OffscreenCanvas(size, size);
@@ -2135,6 +2140,7 @@ const TABS = {
   edit: () => [
     btn(ICONS.sliders, 'Shape settings', openShapeSettings, state.tool === 'shape', !(state.selection.length === 1 && hasParams(state.selection[0]))),
     btn(ICONS.inlay, 'Bottom inlay', openInlay, state.tool === 'inlay', state.selection.length !== 1),
+    btn(ICONS.bore, 'Bore hole', openBore, state.tool === 'bore', !state.objects.length),
     btn(ICONS.split, 'Split', openSplit, state.tool === 'split', state.selection.length !== 1),
     btn(ICONS.simplify, 'Simplify', openSimplify, state.tool === 'simplify', !state.selection.length),
     btn(ICONS.repair, 'Repair', doRepair, false, !state.selection.length),
@@ -2580,6 +2586,7 @@ function showShortcuts() {
     'Moving and resizing snap to nearby objects (magnet button, bottom right); hold Alt to switch it off.',
     'Scale handles stretch only the side you pull; hold Ctrl to stretch both sides.',
     'Double-click an object = center the view on it.',
+    'Modify › Bore hole = click a face to drill a round hole (for wires).',
   ].join('\n'), ['OK']);
 }
 
@@ -2687,6 +2694,13 @@ initAddPanel({
 });
 Object.assign(window.__forge, { openAdd, openLibrary, openImageOptions, liftBy, centerOnPlate, extrudeDown, cam: () => camera, controls });
 
+// Modify › Bore hole (src/bore.js)
+initBore({
+  state, scene, panel, setTool, toast, busy, job, localItem, itemTransfers, geometryFromArrays, createObject, inherit, pushUndo,
+  removeObjects, addObjects, worldBox, requestRender, inlaysOf, snapReach, snapping: () => state.snapObjects && !altDown,
+});
+Object.assign(window.__forge, { openBore });
+
 // Edit › Bottom inlay: text / logos cut into the bottom in another filament (src/inlay.js)
 initInlay({
   api, job, busy, setBusy, toast, state, scene, panel, setTool, requestRender, worldBox, localItem, itemTransfers,
@@ -2700,7 +2714,7 @@ initShapeParams({ state, panel, setTool, toast, pushUndo, worldBox, prepGeometry
 $('#shapeBtn').onclick = openShapeSettings;
 // double-click a shape to open its settings
 viewport.addEventListener('dblclick', (ev) => {
-  if (ev.target !== renderer.domElement || state.busy) return;
+  if (ev.target !== renderer.domElement || state.busy || state.tool === 'bore') return;
   const hit = pick(ev);
   if (!hit) return;
   // double-click an object: the view glides to centre on it (same zoom and angle)

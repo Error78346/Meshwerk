@@ -7,6 +7,7 @@ export const ICONS = {
   boxlid: s('<path d="M4 13v6l8 3 8-3v-6M4 13l8 3 8-3-8-3zM12 16v6M3 7l9 3 9-3-9-3z"/><circle cx="12" cy="4" r="1.6"/>'),
   roundbox: s('<ellipse cx="12" cy="8" rx="9" ry="3.5"/><ellipse cx="12" cy="8" rx="6.5" ry="2.2"/><path d="M3 8v9c0 2 4 3.5 9 3.5s9-1.5 9-3.5V8"/>'),
   roundlid: s('<path d="M4 12v6c0 1.8 3.6 3 8 3s8-1.2 8-3v-6"/><ellipse cx="12" cy="12" rx="8" ry="2.8"/><ellipse cx="12" cy="6.5" rx="9" ry="2.6"/><circle cx="12" cy="3" r="1.6"/>'),
+  bore: s('<path d="M4 4h16v16H4z"/><circle cx="12" cy="12" r="4"/><path d="M12 6v2M12 16v2M6 12h2M16 12h2"/>'),
   cylinder: s('<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/>'),
   sphere: s('<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="9" ry="3.5"/><path d="M12 3c-3 3-3 15 0 18"/>'),
   cone: s('<path d="M12 2L4 19M12 2l8 17"/><ellipse cx="12" cy="19" rx="8" ry="3"/>'),
