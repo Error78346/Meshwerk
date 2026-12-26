@@ -478,6 +478,8 @@ ipcMain.handle('print:info', () => {
   return { defaults: p.DEFAULTS, filamentTypes: p.FILAMENT_TYPES, layers: p.PROCESS_BY_LAYER.map((x) => x[0]), bambu: !!findBambu(), filamentDefaults,
     printer: { ip: c.ip, serial: c.serial, name: c.name, hasCode: !!c.accessCode } };
 });
+// Metadata/project_settings.config for a multi-plate export
+ipcMain.handle('print:project-config', (_e, opts) => print().projectConfig({ ...opts, bambuExe: findBambu() }));
 ipcMain.handle('print:slice', async (e, { bytes, project, settings: s, filaments, name }) => {
   const w = winOf(e);
   const prev = lastSlice.get(w);

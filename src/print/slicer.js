@@ -53,11 +53,7 @@ function buildProfiles(dir, bambuExe, settings, filaments) {
   const s = { ...DEFAULTS, ...settings };
   const machine = flatten(roots, 'machine', PRINTER);
   const proc = flatten(roots, 'process', processFor(s.layer_height));
-  for (const k of ['layer_height', 'initial_layer_print_height', 'wall_loops', 'top_shell_layers', 'bottom_shell_layers',
-    'sparse_infill_pattern', 'enable_support', 'support_type', 'support_threshold_angle', 'support_on_build_plate_only', 'brim_type', 'brim_width']) {
-    proc[k] = str(s[k]);
-  }
-  proc.sparse_infill_density = `${s.sparse_infill_density}%`;
+  applySettings(proc, s);
   proc.curr_bed_type = s.curr_bed_type; machine.curr_bed_type = s.curr_bed_type;
   const slots = (filaments && filaments.length ? filaments : [{ type: 'PLA', color: '#F2F2F2' }]);
   const files = slots.map((f, i) => {
@@ -69,6 +65,53 @@ function buildProfiles(dir, bambuExe, settings, filaments) {
     return writeJson(dir, `filament${i + 1}.json`, fp);
   });
   return { machine: writeJson(dir, 'machine.json', machine), process: writeJson(dir, 'process.json', proc), filaments: files };
+}
+
+// Metadata/project_settings.config for a 3MF with several plates. Bambu Studio only keeps plates for its
+// own project files, and those carry the printer, process and filament settings.
+// plate: { w, d }; filaments: one { type, color } per slot
+function projectConfig({ bambuExe, plate = { w: 256, d: 256 }, settings = {}, filaments = [] }) {
+  const roots = profileRoots(bambuExe);
+  if (!roots.length) throw new Error('Bambu Studio profiles were not found.');
+  const s = { ...DEFAULTS, ...settings };
+  const mini = plate.w === 180 && plate.d === 180;
+  const machine = flatten(roots, 'machine', mini ? 'Bambu Lab A1 mini 0.4 nozzle' : PRINTER);
+  let procName = processFor(s.layer_height);
+  if (mini) { const n = procName.replace(/@BBL .*$/, '@BBL A1M'); procName = findProfile(roots, 'process', n) ? n : '0.20mm Standard @BBL A1M'; }
+  const proc = flatten(roots, 'process', procName);
+  applySettings(proc, s);
+  const slots = filaments.length ? filaments : [{ type: 'PLA', color: '#F2F2F2' }];
+  const names = slots.map((f) => {
+    const base = FILAMENTS[f.type] || FILAMENTS.PLA;
+    return mini && findProfile(roots, 'filament', `${base} @BBL A1M`) ? `${base} @BBL A1M` : filamentProfile(roots, f.type);
+  });
+  const profiles = names.map((n) => flatten(roots, 'filament', n));
+  const out = { ...machine, ...proc };
+  const skip = /^(name|from|type|instantiation|setting_id|compatible_|inherits|include)/;
+  for (const key of new Set(profiles.flatMap((p) => Object.keys(p)))) {
+    if (skip.test(key) || !profiles.some((p) => Array.isArray(p[key]))) continue;
+    out[key] = profiles.flatMap((p) => [].concat(p[key] ?? ''));
+  }
+  delete out.instantiation; delete out.setting_id; delete out.type;
+  // some filament values come once per extruder variant: this says which filament each entry belongs to
+  out.filament_self_index = profiles.flatMap((p, i) => [].concat(p.filament_extruder_variant || '').map(() => String(i + 1)));
+  if (!mini && (plate.w !== 256 || plate.d !== 256)) out.printable_area = ['0x0', `${plate.w}x0`, `${plate.w}x${plate.d}`, `0x${plate.d}`];
+  Object.assign(out, {
+    name: 'project_settings', from: 'project', version: '02.00.00.00', curr_bed_type: s.curr_bed_type,
+    printer_settings_id: machine.name, print_settings_id: proc.name,
+    filament_settings_id: names, filament_ids: profiles.map((p) => p.filament_id || ''),
+    filament_colour: slots.map((f) => (f.color || '#F2F2F2').toUpperCase()),
+  });
+  return JSON.stringify(out, null, 2);
+}
+
+// the Print-panel values written onto a process profile
+function applySettings(proc, s) {
+  for (const k of ['layer_height', 'initial_layer_print_height', 'wall_loops', 'top_shell_layers', 'bottom_shell_layers',
+    'sparse_infill_pattern', 'enable_support', 'support_type', 'support_threshold_angle', 'support_on_build_plate_only', 'brim_type', 'brim_width']) {
+    proc[k] = str(s[k]);
+  }
+  proc.sparse_infill_density = `${s.sparse_infill_density}%`;
 }
 
 // read what the slicer reported: time, filament use, plate preview
@@ -143,4 +186,4 @@ function filamentDefaults(bambuExe) {
   return out;
 }
 
-module.exports = { slice, DEFAULTS, FILAMENT_TYPES, PROCESS_BY_LAYER, filamentDefaults };
+module.exports = { slice, projectConfig, DEFAULTS, FILAMENT_TYPES, PROCESS_BY_LAYER, filamentDefaults };

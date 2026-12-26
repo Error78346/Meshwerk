@@ -16,7 +16,7 @@ async function png(texture) {
   return new Uint8Array(await (await c.convertToBlob({ type: 'image/png' })).arrayBuffer());
 }
 
-export async function writeMsh({ objects, inlaysOf, camera, target, bambu }) {
+export async function writeMsh({ objects, plates = 1, inlaysOf, camera, target, bambu }) {
   const files = {};
   let blobs = 0;
   const blob = (bytes, level = 1) => { const name = `bin/${blobs++}`; files[name] = [bytes, { level }]; return name; };
@@ -74,7 +74,7 @@ export async function writeMsh({ objects, inlaysOf, camera, target, bambu }) {
     out.push(o);
   }
 
-  const scene = { format: 'meshwerk', version: 1, objects: out, geometries, textures, camera, target };
+  const scene = { format: 'meshwerk', version: 1, plates, objects: out, geometries, textures, camera, target };
   if (bambu) scene.bambu = { bytes: blob(bambu.bytes, 0), plate: bambu.plate, filaments: bambu.filaments, ox: bambu.ox, oy: bambu.oy, items: [...bambu.items] };
   files['scene.json'] = strToU8(JSON.stringify(scene));
   return zipSync(files);
@@ -150,5 +150,5 @@ export async function readMsh(data, { makeMaterial, nextId }) {
   });
   const b = scene.bambu;
   const bambu = b ? { bytes: files[b.bytes].slice(), plate: b.plate, userPlate: b.plate, filaments: b.filaments, ox: b.ox, oy: b.oy, items: new Map(b.items), path: null, stamp: null } : null;
-  return { meshes, bambu, camera: scene.camera, target: scene.target };
+  return { meshes, bambu, plates: scene.plates || 1, camera: scene.camera, target: scene.target };
 }

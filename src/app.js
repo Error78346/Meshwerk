@@ -9,6 +9,7 @@ import { ICONS } from './icons.js';
 import { SHAPES, makeShape, loadFont, makeText, getFont } from './shapes.js';
 import { fontPicker, lastFont } from './fontpicker.js';
 import { writeMsh, readMsh } from './project.js';
+import * as PL from './plates.js';
 import { initBore, openBore, boreHover, boreClick, hideBore, boreGhost, resizeBored, redrill, copyBore } from './bore.js';
 import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
@@ -35,6 +36,7 @@ const ACCENT = 0x22c55e;
 // State
 // ====================================================================
 const state = {
+  plates: 1, activePlate: 0,
   objects: [],            // THREE.Mesh[]
   selection: [],          // THREE.Mesh[] (ordered: first picked = primary)
   docPath: null,
@@ -175,6 +177,7 @@ const floorMat = new THREE.ShaderMaterial({
     uCam: { value: new THREE.Vector3() },
     uFade: { value: 1000 },
     uPlate: { value: new THREE.Vector2(128, 128) },
+    uCols: { value: 1 }, uCount: { value: 1 },
   },
   vertexShader: /* glsl */`
     varying vec3 vWorld;
@@ -184,7 +187,7 @@ const floorMat = new THREE.ShaderMaterial({
       gl_Position = projectionMatrix * viewMatrix * wp;
     }`,
   fragmentShader: /* glsl */`
-    uniform vec3 uCam; uniform float uFade; uniform vec2 uPlate;
+    uniform vec3 uCam; uniform float uFade; uniform vec2 uPlate; uniform float uCols; uniform float uCount;
     varying vec3 vWorld;
     float gridLine(vec2 p, float size, float width) {
       vec2 c = p / size;
@@ -197,7 +200,11 @@ const floorMat = new THREE.ShaderMaterial({
       float major = gridLine(p, 50.0, 1.4);
       float dist = length(p - uCam.xy);
       float fade = 1.0 - smoothstep(uFade * 0.35, uFade, dist);
-      bool onBed = abs(p.x) <= uPlate.x && abs(p.y) <= uPlate.y;
+      vec2 stride = uPlate * 2.4;
+      vec2 cell = floor(p / stride + 0.5);
+      float idx = -cell.y * uCols + cell.x;
+      vec2 local = abs(p - cell * stride);
+      bool onBed = local.x <= uPlate.x && local.y <= uPlate.y && cell.x >= 0.0 && cell.x < uCols && cell.y <= 0.0 && idx < uCount;
       vec3 base = onBed ? vec3(0.86, 0.91, 0.87) : vec3(0.80, 0.82, 0.83);
       vec3 col = mix(base, vec3(0.50, 0.57, 0.53), max(minor * 0.55, major * 0.9));
       float a = (onBed ? 0.93 : 0.80) * fade;
@@ -241,11 +248,25 @@ function buildPlate() {
     const l = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }));
     l.renderOrder = -1; return l;
   };
-  const border = [-w / 2, -d / 2, 0.02, w / 2, -d / 2, 0.02, w / 2, -d / 2, 0.02, w / 2, d / 2, 0.02, w / 2, d / 2, 0.02, -w / 2, d / 2, 0.02, -w / 2, d / 2, 0.02, -w / 2, -d / 2, 0.02];
-  plateGroup.add(lines(border, 0x16a34a, 1));
-  // little front marker
-  const tri = new THREE.Mesh(new THREE.CircleGeometry(4, 3).rotateZ(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x16a34a }));
-  tri.position.set(0, -d / 2 - 7, 0.02); plateGroup.add(tri);
+  floorMat.uniforms.uCols.value = PL.columns(state.plates);
+  floorMat.uniforms.uCount.value = state.plates;
+  for (let i = 0; i < state.plates; i++) {
+    const o = PL.origin(i, state.plates, state.plate);
+    const active = i === state.activePlate;
+    const x0 = o.x - w / 2, x1 = o.x + w / 2, y0 = o.y - d / 2, y1 = o.y + d / 2;
+    plateGroup.add(lines([x0, y0, 0.02, x1, y0, 0.02, x1, y0, 0.02, x1, y1, 0.02, x1, y1, 0.02, x0, y1, 0.02, x0, y1, 0.02, x0, y0, 0.02], active ? 0x16a34a : 0x7d8a82, 1));
+    // little front marker
+    const tri = new THREE.Mesh(new THREE.CircleGeometry(4, 3).rotateZ(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: active ? 0x16a34a : 0x7d8a82 }));
+    tri.position.set(o.x, y0 - 7, 0.02); plateGroup.add(tri);
+    if (state.plates > 1) {
+      const c = document.createElement('canvas'); c.width = c.height = 64;
+      const x = c.getContext('2d'); x.fillStyle = active ? '#16a34a' : '#6b7770'; x.font = 'bold 48px sans-serif'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText(String(i + 1), 32, 34);
+      const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+      const label = new THREE.Mesh(new THREE.PlaneGeometry(22, 22), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
+      label.position.set(x0 + 12, y0 - 12, 0.02); plateGroup.add(label);
+    }
+  }
+  renderPlateBar();
   plateGroup.visible = state.showGrid;
   requestRender();
 }
@@ -452,8 +473,9 @@ function placeNew(mesh) {
   // drop to plate and find a free spot near the center
   dropToPlate([mesh]);
   const size = new THREE.Vector3(); worldBox([mesh]).getSize(size);
+  const home = PL.origin(state.activePlate, state.plates, state.plate);
   const others = state.objects.filter((o) => o.visible);
-  if (!others.length) { mesh.position.x = 0; mesh.position.y = 0; mesh.updateMatrixWorld(true); return; }
+  if (!others.length) { mesh.position.x = home.x; mesh.position.y = home.y; mesh.updateMatrixWorld(true); return; }
   const tryAt = (x, y) => {
     mesh.position.x = x; mesh.position.y = y; mesh.updateMatrixWorld(true);
     const b = worldBox([mesh]).expandByScalar(2);
@@ -463,7 +485,7 @@ function placeNew(mesh) {
   for (let ring = 0; ring < 12; ring++) {
     for (let i = -ring; i <= ring; i++) for (let j = -ring; j <= ring; j++) {
       if (Math.max(Math.abs(i), Math.abs(j)) !== ring) continue;
-      if (tryAt(i * step, j * step)) return;
+      if (tryAt(home.x + i * step, home.y + j * step)) return;
     }
   }
 }
@@ -532,6 +554,7 @@ function snapshot() {
   return {
     objects: state.objects.map((m) => ({ m, g: m.geometry, p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.clone(), c: m.userData.color, e: m.userData.extruder, n: m.name, v: m.visible, mat: m.material, ap: m.userData.appearance })),
     selection: state.selection.slice(),
+    plates: state.plates, activePlate: state.activePlate,
   };
 }
 function pushUndo() {
@@ -554,6 +577,7 @@ function restore(snap) {
     scene.add(m); state.objects.push(m);
   }
   setSelection(snap.selection.filter((m) => state.objects.includes(m)));
+  if (snap.plates !== state.plates) { state.plates = snap.plates; state.activePlate = snap.activePlate; buildPlate(); }
   markDirty();
   refreshAll();
   for (const m of state.objects) redrill(m);
@@ -1089,6 +1113,26 @@ function arrange() {
   if (!list.length) return;
   pushUndo();
   const gap = 6;
+  // a selection is tidied on the plate you're on; everything at once fills plate after plate
+  if (state.selection.length <= 1) {
+    const boxes = list.map((m) => worldBox([m]));
+    const spots = PL.pack(boxes.map((b) => ({ w: b.max.x - b.min.x, d: b.max.y - b.min.y })), state.plate, gap);
+    const need = Math.max(...spots.map((s) => s.plate)) + 1;
+    if (need > 1 || state.plates > 1) {
+      if (need > state.plates) { state.plates = need; buildPlate(); }
+      list.forEach((m, i) => {
+        const o = PL.origin(spots[i].plate, state.plates, state.plate);
+        const c = new THREE.Vector3(); boxes[i].getCenter(c);
+        m.position.x += o.x + spots[i].x - c.x; m.position.y += o.y + spots[i].y - c.y;
+        m.updateMatrixWorld(true);
+      });
+      dropToPlate(list);
+      updateGizmo(); refreshAll(); frameAll();
+      toast(`Arranged ${list.length} objects on ${need} plate${need > 1 ? 's' : ''}`);
+      return;
+    }
+  }
+  const home = PL.origin(state.activePlate, state.plates, state.plate);
   const items = list.map((m) => { const b = worldBox([m]); const s = new THREE.Vector3(); b.getSize(s); return { m, b, s }; })
     .sort((a, b) => b.s.y - a.s.y);
   const totalArea = items.reduce((a, i) => a + (i.s.x + gap) * (i.s.y + gap), 0);
@@ -1101,8 +1145,8 @@ function arrange() {
   const W = Math.max(...placed.map((p) => p.x + p.it.s.x)), H = y + rowH;
   for (const p of placed) {
     const c = new THREE.Vector3(); p.it.b.getCenter(c);
-    p.it.m.position.x += (p.x + p.it.s.x / 2 - W / 2) - c.x;
-    p.it.m.position.y += (H / 2 - p.y - p.it.s.y / 2) - c.y;
+    p.it.m.position.x += home.x + (p.x + p.it.s.x / 2 - W / 2) - c.x;
+    p.it.m.position.y += home.y + (H / 2 - p.y - p.it.s.y / 2) - c.y;
     p.it.m.updateMatrixWorld(true);
   }
   dropToPlate(list);
@@ -1522,6 +1566,7 @@ async function importFiles(files, { replace = false } = {}) {
     const fromProject = made.some((m) => m.userData.fromProject);
     const view = made[0].userData.view;
     delete made[0].userData.view;
+    if (view && replace && view.plates > 1) { state.plates = view.plates; buildPlate(); }
     addObjects(made, { place: !fromProject && made.length === 1 });
     if (!fromProject && made.length > 1) { dropToPlate(made); }
     for (const m of made) redrill(m);
@@ -1549,7 +1594,7 @@ async function openMsh(data, asProject) {
   if (!r.meshes.length) return [];
   if (asProject) {
     if (r.bambu) r.meshes[0].userData.project = r.bambu;
-    r.meshes[0].userData.view = { camera: r.camera, target: r.target };
+    r.meshes[0].userData.view = { camera: r.camera, target: r.target, plates: r.plates };
   } else {
     // added into another scene: its boxes must not link to ones already here, and it is no Bambu project
     relink(r.meshes);
@@ -1739,7 +1784,8 @@ function placeImported(out) {
 }
 
 function clearScene() {
-  if (state.bambu) { state.plate = state.bambu.userPlate; state.bambu = null; buildPlate(); }
+  if (state.bambu) { state.plate = state.bambu.userPlate; state.bambu = null; }
+  state.plates = 1; state.activePlate = 0; buildPlate();
   for (const m of state.objects) scene.remove(m);
   state.objects = []; state.selection = [];
   undoStack.length = 0; redoStack.length = 0;
@@ -1805,19 +1851,57 @@ function lookItem(m, textures) {
   };
 }
 
-function exportPayload(textures = null) {
+// layout: null = as it is on screen, or a Map(object -> [dx, dy]) of the objects to write, each moved by that much
+function exportPayload(textures = null, layout = null) {
   const out = [];
-  for (const m of state.objects.filter((o) => o.visible)) {
+  for (const m of state.objects.filter((o) => (layout ? layout.has(o) : o.visible))) {
     const body = out.length;
-    out.push({ name: m.name, color: m.userData.color, extruder: m.userData.extruder || 1, ...localItem(m), ...((textures && lookItem(m, textures)) || {}) });
-    for (const p of inlaysOf(m)) out.push({ name: p.name, color: p.userData.inlay.color, extruder: p.userData.inlay.extruder, partOf: body, ...localItem(p) });
+    const [dx, dy] = layout ? layout.get(m) : [0, 0];
+    const at = (o) => { const item = localItem(o); item.matrix = item.matrix.slice(); item.matrix[12] += dx; item.matrix[13] += dy; return item; };
+    out.push({ name: m.name, color: m.userData.color, extruder: m.userData.extruder || 1, src: m, ...at(m), ...((textures && lookItem(m, textures)) || {}) });
+    for (const p of inlaysOf(m)) out.push({ name: p.name, color: p.userData.inlay.color, extruder: p.userData.inlay.extruder, partOf: body, ...at(p) });
   }
   return out;
 }
 
-async function build3mf(withThumb = true) {
+const plateOf = (m) => { const c = new THREE.Vector3(); worldBox([m]).getCenter(c); return PL.indexAt(c.x, c.y, state.plates, state.plate); };
+
+// what goes into an exported 3MF when there are several plates. Empty plates are left out, so the
+// others close ranks. only: just that plate, moved to the middle.
+function plateLayout(only = null) {
+  if (state.plates < 2) return { layout: null, groups: null };
+  const visible = state.objects.filter((o) => o.visible);
+  const used = (only === null ? [...Array(state.plates).keys()] : [only]).map((i) => ({ i, list: visible.filter((m) => plateOf(m) === i) })).filter((g) => g.list.length);
+  const layout = new Map();
+  used.forEach((g, j) => {
+    const from = PL.origin(g.i, state.plates, state.plate), to = PL.origin(j, used.length, state.plate);
+    for (const m of g.list) layout.set(m, [to.x - from.x, to.y - from.y]);
+  });
+  return { layout, groups: used.length > 1 ? used.map((g) => g.list) : null };
+}
+
+// the printer / process / filament settings Bambu Studio needs before it will keep plates apart
+async function projectSettings(objects) {
+  const count = Math.max(...objects.map((o) => o.extruder || 1));
+  const saved = settingsCache.filamentSlots || [];
+  const filaments = [...Array(count).keys()].map((i) => {
+    const used = objects.find((o) => (o.extruder || 1) === i + 1);
+    return { type: (saved[i] && saved[i].type) || 'PLA', color: (used && used.color) || (saved[i] && saved[i].color) || '#f2f2f2' };
+  });
+  try { return await api.projectConfig({ plate: state.plate, settings: settingsCache.printSettings || {}, filaments }); }
+  catch (e) { console.error(e); return null; }
+}
+
+async function build3mf(withThumb = true, { only = null } = {}) {
   const textureObjects = [];
-  const objects = exportPayload(textureObjects);
+  const { layout, groups } = plateLayout(only);
+  const objects = exportPayload(textureObjects, layout);
+  if (!objects.length) throw new Error('There is nothing on that plate');
+  const project = groups ? await projectSettings(objects) : null;
+  if (groups && !project) toast('Bambu Studio\'s printer profiles were not found, so the plates will be merged when it opens this file', true);
+  // which build items go on which plate
+  const sources = objects.map((o) => o.src);
+  for (const o of objects) delete o.src;
   // texture images become files in the package; one that cannot be read leaves its parts a flat colour
   const textures = [];
   const texSlot = [];
@@ -1837,17 +1921,21 @@ async function build3mf(withThumb = true) {
   let nextId = objects.length + 2;
   const assemblies = [];
   const items = [];
+  const singles = [];
+  const itemSource = [];
   objects.forEach((o, k) => {
     if (o.partOf !== undefined) return;
+    itemSource.push(sources[k]);
     const parts = objects.map((p, j) => ({ p, j })).filter(({ p }) => p.partOf === k);
-    if (!parts.length) { items.push(k + 2); return; }
+    if (!parts.length) { items.push(k + 2); singles.push({ id: k + 2, name: o.name, extruder: o.extruder }); return; }
     const id = nextId++;
     assemblies.push({ id, name: o.name, extruder: o.extruder, parts: [{ id: k + 2, name: o.name, extruder: o.extruder }, ...parts.map(({ p, j }) => ({ id: j + 2, name: p.name, extruder: p.extruder }))] });
     items.push(id);
   });
   const transfers = [...chunks, ...resChunks, ...textures.map((t) => t.bytes)].map((c) => c.buffer);
   if (thumbnail) transfers.push(thumbnail.buffer);
-  const r = await job('pack3mf', { meta, chunks, thumbnail, ox, oy, assemblies, items, resChunks, textures }, transfers, tr(objects.length));
+  const plates = project ? groups.map((list) => items.filter((_id, k) => list.includes(itemSource[k]))) : null;
+  const r = await job('pack3mf', { meta, chunks, thumbnail, ox, oy, assemblies, items, resChunks, textures, project, plates, singles }, transfers, tr(objects.length));
   return r.bytes;
 }
 
@@ -1858,7 +1946,7 @@ async function save() {
   if (extOf(state.docPath) === 'msh') {
     return await busy('Saving', async () => {
       try {
-        await api.writeFile(state.docPath, await writeMsh({ objects: state.objects, inlaysOf, camera: persp.position.toArray(), target: controls.target.toArray(), bambu: state.bambu }));
+        await api.writeFile(state.docPath, await writeMsh({ objects: state.objects, plates: state.plates, inlaysOf, camera: persp.position.toArray(), target: controls.target.toArray(), bambu: state.bambu }));
       } catch (e) { console.error(e); toast(`Could not save: ${e.message}`, true); return false; }
       markClean(); state.pristineCopy = false;
       toast(`Saved ${fileName()}`);
@@ -1974,7 +2062,7 @@ function inherit(mesh, source) {
 async function bambuObjects(project, data, name, asProject, onProgress) {
   const plate = project.plate || state.plate;
   const doc = {
-    bytes: data.slice(), plate, userPlate: state.plate, filaments: project.filaments,
+    bytes: data.slice(), plate, plates: project.plates || 1, userPlate: state.plate, filaments: project.filaments,
     ox: plate.w / 2, oy: plate.d / 2, items: new Map(), path: null, stamp: null,
   };
   const toScene = new THREE.Matrix4().makeTranslation(-doc.ox, -doc.oy, 0);
@@ -2006,6 +2094,7 @@ function useProject(doc) {
   state.bambu = doc;
   doc.userPlate = state.plate;
   state.plate = doc.plate;
+  state.plates = doc.plates || 1; state.activePlate = 0;
   buildPlate();
 }
 
@@ -2061,7 +2150,7 @@ async function buildBambu() {
   });
   setBusy('Saving Bambu project', null);
   const data = doc.bytes.slice();
-  const r = await job('bambuWrite', { data, entries }, [data.buffer, ...entries.filter((e) => e.mesh).map((e) => e.mesh.buffer),
+  const r = await job('bambuWrite', { data, entries, plateCount: state.plates }, [data.buffer, ...entries.filter((e) => e.mesh).map((e) => e.mesh.buffer),
     ...entries.flatMap((e) => (e.parts || []).map((p) => p.mesh.buffer))]);
   return r.bytes;
 }
@@ -2496,6 +2585,7 @@ function refreshUI() {
 function refreshAll() {
   if (state.selection.length) { selBox.box.copy(worldBox(state.selection)); }
   refreshUI();
+  renderPlateBar();
 }
 
 const EYE = ICONS.eye, EYE_OFF = ICONS.eyeOff;
@@ -2527,7 +2617,7 @@ function refreshStats() {
   const tris = state.objects.reduce((a, m) => a + triCount(m), 0);
   let s = `${state.objects.length} object${state.objects.length === 1 ? '' : 's'} · ${tris.toLocaleString()} triangles`;
   if (state.selection.length) {
-    const outside = state.selection.some((m) => { const b = worldBox([m]); return b.min.x < -state.plate.w / 2 - 0.01 || b.max.x > state.plate.w / 2 + 0.01 || b.min.y < -state.plate.d / 2 - 0.01 || b.max.y > state.plate.d / 2 + 0.01; });
+    const outside = state.selection.some((m) => { const o = PL.origin(plateOf(m), state.plates, state.plate); const b = worldBox([m]).translate(new THREE.Vector3(-o.x, -o.y, 0)); return b.min.x < -state.plate.w / 2 - 0.01 || b.max.x > state.plate.w / 2 + 0.01 || b.min.y < -state.plate.d / 2 - 0.01 || b.max.y > state.plate.d / 2 + 0.01; });
     s += ` · ${state.selection.length} selected` + (outside ? ' · ⚠ outside plate' : '');
   }
   $('#stats').textContent = s;
@@ -2730,7 +2820,56 @@ if (api.platform === 'darwin') {
 })();
 
 // debug hook for automated checks
-window.__forge = { state, openShapeSettings, openLoaded, save, buildBambu, paintFilament, undo, insertShape, boolean, doSplit, doSimplify, doRepair, mirror, duplicate, setSelection, arrange, build3mf, openSplit, openText, makeText, loadFont, api, setBusy, busy, job, THREE };
+// ----- plates -----
+function goToPlate(i) {
+  state.activePlate = i;
+  state.version = (state.version || 0) + 1; // the Print tab slices the plate you're on
+  buildPlate();
+  const o = PL.origin(i, state.plates, state.plate);
+  frameBox(new THREE.Box3(new THREE.Vector3(o.x - state.plate.w / 2, o.y - state.plate.d / 2, 0), new THREE.Vector3(o.x + state.plate.w / 2, o.y + state.plate.d / 2, 10)));
+}
+// changes the number of plates; objects travel with their plate. drop: index of an empty plate to remove
+function setPlates(n, drop = null) {
+  const old = state.plates;
+  const where = state.objects.map((m) => [m, plateOf(m)]);
+  pushUndo();
+  state.plates = n;
+  for (const [m, i] of where) {
+    const j = drop !== null && i > drop ? i - 1 : i;
+    const from = PL.origin(i, old, state.plate), to = PL.origin(j, n, state.plate);
+    m.position.x += to.x - from.x; m.position.y += to.y - from.y; m.updateMatrixWorld(true);
+  }
+  state.activePlate = Math.min(state.activePlate, n - 1);
+  updateGizmo(); refreshAll();
+}
+function addPlate() { setPlates(state.plates + 1); goToPlate(state.plates - 1); }
+function removePlate() {
+  const i = state.activePlate;
+  if (state.plates < 2) return;
+  if (state.objects.some((m) => plateOf(m) === i)) { toast(`Move or delete what's on plate ${i + 1} first`, true); return; }
+  setPlates(state.plates - 1, i); goToPlate(Math.max(0, i - 1));
+}
+function moveToPlate(i) {
+  if (!state.selection.length) return;
+  pushUndo();
+  // the selection keeps its layout, centred on the new plate
+  const c = new THREE.Vector3(); worldBox(state.selection).getCenter(c);
+  const o = PL.origin(i, state.plates, state.plate);
+  for (const m of state.selection) { m.position.x += o.x - c.x; m.position.y += o.y - c.y; m.updateMatrixWorld(true); }
+  updateGizmo(); refreshAll(); goToPlate(i);
+}
+function renderPlateBar() {
+  const bar = $('#platebar');
+  const numbers = (cls, title) => [...Array(state.plates).keys()].map((i) => `<button class="${cls}${cls === 'go' && i === state.activePlate ? ' active' : ''}" data-i="${i}" title="${title} ${i + 1}">${i + 1}</button>`).join('');
+  bar.innerHTML = `<div class="plate-row"><span>Plate</span>${numbers('go', 'Go to plate')}<button id="plateAdd" title="Add a plate">+</button>${state.plates > 1 ? '<button id="plateDel" title="Remove this plate (it must be empty)">−</button>' : ''}</div>`
+    + (state.plates > 1 && state.selection.length ? `<div class="plate-row"><span>Move selected to</span>${numbers('move', 'Move to plate')}</div>` : '');
+  for (const b of bar.querySelectorAll('.go')) b.onclick = () => goToPlate(+b.dataset.i);
+  for (const b of bar.querySelectorAll('.move')) b.onclick = () => moveToPlate(+b.dataset.i);
+  bar.querySelector('#plateAdd').onclick = addPlate;
+  const del = bar.querySelector('#plateDel'); if (del) del.onclick = removePlate;
+}
+
+window.__forge = { addPlate, removePlate, moveToPlate, goToPlate, plateOf, state, openShapeSettings, openLoaded, save, buildBambu, paintFilament, undo, insertShape, boolean, doSplit, doSimplify, doRepair, mirror, duplicate, setSelection, arrange, build3mf, openSplit, openText, makeText, loadFont, api, setBusy, busy, job, THREE };
 
 // Insert › Add window, icon/SVG tracing and the shape library (src/addpanel.js)
 initAddPanel({

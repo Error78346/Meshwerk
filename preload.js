@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('forge', {
   // Print: slicing + printer on the LAN
   printInfo: () => ipcRenderer.invoke('print:info'),
   slice: (job) => ipcRenderer.invoke('print:slice', job),
+  projectConfig: (opts) => ipcRenderer.invoke('print:project-config', opts),
   saveGcode: () => ipcRenderer.invoke('print:save-gcode'),
   discoverPrinters: () => ipcRenderer.invoke('printer:discover'),
   savePrinter: (cfg) => ipcRenderer.invoke('printer:save', cfg),

@@ -278,7 +278,7 @@ export async function slice() {
   return await ctx.busy('Slicing', async () => {
     try {
       const isProj = !!project();
-      const bytes = isProj ? await ctx.buildBambu() : await ctx.build3mf(false);
+      const bytes = isProj ? await ctx.buildBambu() : await ctx.build3mf(false, { only: ctx.state.activePlate });
       ctx.setBusy('Slicing with Bambu Studio', null);
       const used = isProj ? null : slotsUsed();
       const job = isProj ? { bytes, project: true, name: ctx.state.docName }

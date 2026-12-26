@@ -1,5 +1,5 @@
 // node tools/slice-test.js <in.3mf> <outDir>: flatten P1S profiles and slice with the Bambu CLI (hidden)
-const { flatten, profileRoots } = require('../src/profiles.js');
+const { flatten, profileRoots } = require('../src/print/profiles.js');
 const fs = require('fs'); const path = require('path'); const { spawnSync } = require('child_process');
 const [input, outDir] = process.argv.slice(2);
 const exe = 'C:\\Program Files\\Bambu Studio\\bambu-studio.exe';

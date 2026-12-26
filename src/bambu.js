@@ -174,7 +174,8 @@ export function readBambu(bytes) {
       position: position.slice(),
     });
   }
-  return { plate, filaments, items };
+  const plates = (pkg.cfg ? pkg.cfg.match(/<plate>/g) : null)?.length || 1;
+  return { plate, plates, filaments, items };
 }
 
 // ---------- writing ----------
@@ -296,7 +297,23 @@ function remapIndexed(text, plan, kind) {
  *   parts     optional [{ mesh, extruder, name }]: further printable parts of the same object
  *             (inlays in another filament). Meshes like `mesh`, which is then required: it is the body.
  */
-export function writeBambu(bytes, entries) {
+// adds empty plates, or drops the last ones (their contents are placed again by position)
+function resizePlates(cfg, count) {
+  const plates = [...cfg.matchAll(/[ \t]*<plate>[\s\S]*?<\/plate>\r?\n?/g)].map((m) => m[0]);
+  if (!plates.length || !count || count === plates.length) return { cfg, changed: false };
+  const instance = /[ \t]*<model_instance>[\s\S]*?<\/model_instance>\r?\n?/g;
+  const next = plates.slice(0, count);
+  const moved = plates.slice(count).flatMap((p) => p.match(instance) || []);
+  if (moved.length) next[0] = next[0].replace(/([ \t]*<\/plate>)/, (m) => moved.join('') + m);
+  for (let i = plates.length; i < count; i++) {
+    const blank = plates[0].replace(instance, '').replace(/[ \t]*<metadata key="(gcode_file|thumbnail_file|thumbnail_no_light_file|top_file|pick_file|pattern_bbox_file)"[^>]*\/>\r?\n?/g, '');
+    next.push(setMeta(setMeta(blank, 'plater_id', i + 1), 'plater_name', ''));
+  }
+  const start = cfg.indexOf(plates[0]), last = plates[plates.length - 1];
+  return { cfg: cfg.slice(0, start) + next.join('') + cfg.slice(cfg.indexOf(last) + last.length), changed: true };
+}
+
+export function writeBambu(bytes, entries, plateCount) {
   const pkg = openPackage(bytes);
   if (!pkg) throw new Error('The original file is not a Bambu Studio project');
   const { files } = pkg;
@@ -473,7 +490,8 @@ export function writeBambu(bytes, entries) {
 
   // ----- model_settings.config: per-object settings and plate contents -----
   if (pkg.cfg) {
-    const cfg = writeModelSettings(pkg, planned, rebuilt, removed, size);
+    const sized = resizePlates(pkg.cfg, plateCount);
+    const cfg = writeModelSettings({ ...pkg, cfg: sized.cfg }, planned, rebuilt, removed, size, sized.changed);
     if (cfg !== pkg.cfg) out.set(MODEL_CFG, strToU8(cfg));
   }
 
@@ -513,7 +531,7 @@ function meshCenter(mesh) {
   return [0, 1, 2].map((k) => (min[k] + max[k]) / 2);
 }
 
-function writeModelSettings(pkg, planned, rebuilt, removed, size) {
+function writeModelSettings(pkg, planned, rebuilt, removed, size, replate = false) {
   let cfg = pkg.cfg;
   const done = new Set();
   const addedBlocks = [];
@@ -581,7 +599,7 @@ function writeModelSettings(pkg, planned, rebuilt, removed, size) {
 
   for (const { p, instance, old } of moves) {
     const home = old ? instances.findIndex((list) => list.includes(old)) : -1;
-    const target = p.e && p.moved ? plateAt(p.e.center[0], p.e.center[1], plates.length, size) : home;
+    const target = p.e && (p.moved || replate) ? plateAt(p.e.center[0], p.e.center[1], plates.length, size) : home;
     let xml = old;
     if (xml) {
       xml = setMeta(setMeta(xml, 'object_id', p.id), 'instance_id', instance);

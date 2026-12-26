@@ -319,10 +319,11 @@ function objXml({ o, oi, ox, oy }) {
   return { bytes: strToU8(chunk.join('')) };
 }
 
-function pack3mf({ meta, chunks, thumbnail, ox, oy, assemblies = [], items = null, resChunks = [], textures = [] }) {
+function pack3mf({ meta, chunks, thumbnail, ox, oy, assemblies = [], items = null, resChunks = [], textures = [], project = null, plates = null, singles = [] }) {
   progress(0.1);
   const head = ['<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02">\n',
-    '<metadata name="Application">Meshwerk</metadata>\n',
+    // with plates it is written as a Bambu project (the only kind whose plates Bambu Studio keeps)
+    project ? '<metadata name="Application">BambuStudio-02.00.00.00</metadata>\n<metadata name="BambuStudio:3mfVersion">1</metadata>\n' : '<metadata name="Application">Meshwerk</metadata>\n',
     `<metadata name="Meshwerk:PlateOffset">${ox} ${oy}</metadata>\n`,
     '<resources>\n<basematerials id="1">\n'];
   for (const m of meta) head.push(`<base name="${esc(m.name)}" displaycolor="${m.color.toUpperCase()}FF"/>\n`);
@@ -353,13 +354,23 @@ function pack3mf({ meta, chunks, thumbnail, ox, oy, assemblies = [], items = nul
     files['3D/_rels/3dmodel.model.rels'] = strToU8('<?xml version="1.0" encoding="UTF-8"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
       + texName.map((p, n) => `<Relationship Target="/${p}" Id="tex${n}" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture"/>`).join('') + '</Relationships>');
   }
-  // which filament each part prints with (Bambu Studio reads this; no Application tag on purpose)
-  if (assemblies.length) {
+  // which filament each part prints with (Bambu Studio reads this), and what is on which plate
+  if (assemblies.length || project) {
     const cfg = ['<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'];
+    if (project) for (const o of singles) cfg.push(`  <object id="${o.id}">\n    <metadata key="name" value="${esc(o.name)}"/>\n    <metadata key="extruder" value="${o.extruder || 1}"/>\n  </object>\n`);
     for (const a of assemblies) {
       cfg.push(`  <object id="${a.id}">\n    <metadata key="name" value="${esc(a.name)}"/>\n    <metadata key="extruder" value="${a.extruder || 1}"/>\n`);
       for (const p of a.parts) cfg.push(`    <part id="${p.id}" subtype="normal_part">\n      <metadata key="name" value="${esc(p.name)}"/>\n      <metadata key="extruder" value="${p.extruder || 1}"/>\n    </part>\n`);
       cfg.push('  </object>\n');
+    }
+    if (project) {
+      let identify = 100;
+      plates.forEach((list, i) => {
+        cfg.push(`  <plate>\n    <metadata key="plater_id" value="${i + 1}"/>\n    <metadata key="plater_name" value=""/>\n    <metadata key="locked" value="false"/>\n`);
+        for (const id of list) cfg.push(`    <model_instance>\n      <metadata key="object_id" value="${id}"/>\n      <metadata key="instance_id" value="0"/>\n      <metadata key="identify_id" value="${identify++}"/>\n    </model_instance>\n`);
+        cfg.push('  </plate>\n');
+      });
+      files['Metadata/project_settings.config'] = strToU8(project);
     }
     cfg.push('</config>\n');
     files['Metadata/model_settings.config'] = strToU8(cfg.join(''));
@@ -452,9 +463,9 @@ function bambuRead({ data }) {
   progress(0.1);
   return { project: readBambu(data) }; // project is null for any other 3MF
 }
-function bambuWrite({ data, entries }) {
+function bambuWrite({ data, entries, plateCount }) {
   progress(0.2);
-  return { bytes: writeBambu(data, entries) };
+  return { bytes: writeBambu(data, entries, plateCount) };
 }
 
 const handlers = { csg, split, simplify, repair, prep, objXml, pack3mf, exportStl, exportObj, parse, bambuRead, bambuWrite };

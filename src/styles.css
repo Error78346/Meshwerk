@@ -363,3 +363,10 @@ body.mode-print #side { display: none; }
 .sp-two input[type=number] { width: 100%; box-sizing: border-box; }
 
 .br-select { width: 100%; box-sizing: border-box; background: #151515; color: var(--text); border: 1px solid #555; border-radius: 3px; padding: 5px; }
+
+#platebar { left: 50%; top: 14px; transform: translateX(-50%); padding: 4px 6px; display: flex; flex-direction: column; align-items: center; gap: 4px; white-space: nowrap; }
+.plate-row { display: flex; align-items: center; gap: 3px; font-size: 12px; }
+.plate-row span { opacity: 0.7; margin-right: 4px; }
+.plate-row button { min-width: 26px; height: 24px; border-radius: 4px; }
+.plate-row button:hover { background: #3a3a3a; }
+.plate-row button.active { background: var(--accent); color: #fff; }
