@@ -98,6 +98,8 @@ npm run installer    # out/Meshwerk-win32-x64 + release/Meshwerk-Setup-<version>
 
 Meshwerk is licensed under the [Apache License 2.0](LICENSE). You're welcome to use it, change it and build on it, including commercially. If you share it or something made from its code, keep the license and the [NOTICE](NOTICE) file that credits the original author, and say what you changed.
 
+The code was written with help from Claude, Anthropic's AI.
+
 Meshwerk is built on [Electron](https://www.electronjs.org/), [three.js](https://threejs.org/), [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh), [three-bvh-csg](https://github.com/gkjohnson/three-bvh-csg), [Rapier](https://rapier.rs/), [fflate](https://github.com/101arrowz/fflate), [opentype.js](https://opentype.js.org/), [MQTT.js](https://github.com/mqttjs/MQTT.js) and [basic-ftp](https://github.com/patrickjuchli/basic-ftp), each under its own license.
 
 Bambu Studio and Bambu Connect are Bambu Lab's. Meshwerk is not affiliated with Bambu Lab.
