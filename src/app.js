@@ -2597,7 +2597,7 @@ function refreshAll() {
 const EYE = ICONS.eye, EYE_OFF = ICONS.eyeOff;
 function refreshList() {
   const ul = $('#objlist');
-  ul.replaceChildren(...state.objects.map((m) => {
+  const row = (m) => {
     const li = document.createElement('li');
     li.className = (state.selection.includes(m) ? 'sel' : '') + (m.visible ? '' : ' hid');
     li.innerHTML = `<span class="dot" style="background:${m.userData.color}"></span><span class="nm" title="${escapeHtml(m.name)}">${escapeHtml(m.name)}</span><span class="tri">${fmtTri(triCount(m))}</span><button class="vis" title="Show / hide">${m.visible ? EYE : EYE_OFF}</button>`;
@@ -2615,6 +2615,18 @@ function refreshList() {
       if (!m.visible) setSelection(state.selection.filter((x) => x !== m)); else refreshAll();
     };
     return li;
+  };
+  if (state.plates < 2) { ul.replaceChildren(...state.objects.map(row)); return; }
+  // several plates: the objects are listed under the plate they are on
+  const on = state.objects.map(plateOf);
+  ul.replaceChildren(...[...Array(state.plates).keys()].flatMap((i) => {
+    const list = state.objects.filter((_m, k) => on[k] === i);
+    const head = document.createElement('li');
+    head.className = 'plate-head' + (i === state.activePlate ? ' active' : '');
+    head.innerHTML = `<span>Plate ${i + 1}</span><span>${list.length || 'empty'}</span>`;
+    head.title = `Go to plate ${i + 1}`;
+    head.onclick = () => goToPlate(i);
+    return [head, ...list.map(row)];
   }));
 }
 const fmtTri = (n) => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n);
@@ -2831,6 +2843,7 @@ function goToPlate(i) {
   state.activePlate = i;
   state.version = (state.version || 0) + 1; // the Print tab slices the plate you're on
   buildPlate();
+  refreshList();
   const o = PL.origin(i, state.plates, state.plate);
   frameBox(new THREE.Box3(new THREE.Vector3(o.x - state.plate.w / 2, o.y - state.plate.d / 2, 0), new THREE.Vector3(o.x + state.plate.w / 2, o.y + state.plate.d / 2, 10)));
 }

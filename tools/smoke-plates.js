@@ -38,6 +38,7 @@ app.on('browser-window-created', (_e, win) => {
       log('remove non-empty refused: ' + await js('window.__forge.state.plates') + ' (want 3)');
       await js(`window.__forge.undo(); 0`); await js(`window.__forge.setSelection([]); 0`); await wait(500);
       await js(`(() => { const F = window.__forge; document.querySelector('#viewctl [data-view=home]').click(); F.setSelection([F.state.objects[0]]); return 0; })()`); await wait(900);
+      log('list: ' + await js(`[...document.querySelectorAll('#objlist li')].map((l) => l.classList.contains('plate-head') ? '[' + l.textContent + ']' : l.querySelector('.nm').textContent).join(' ')`) + ' | bar inside list panel: ' + await js(`!!document.querySelector('#side > #platebar .go')`));
       fs.writeFileSync(path.join(outDir, 'plates.png'), (await win.webContents.capturePage()).toPNG());
       // empty plate in the middle is left out of the export
       await js(`window.__forge.addPlate(); 0`);
