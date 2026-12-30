@@ -35,6 +35,8 @@ macOS (`Meshwerk-x.y.z-mac-arm64.dmg` for Apple Silicon, `Meshwerk-x.y.z-mac-x64
 - As many windows as you like (Ctrl+Shift+N, or just launch it again) - they share one process, so new windows open instantly
 - Infinite build floor with your printer's bed outlined; middle-drag orbits at any time, right-drag pans
 - Saves to `C:\Users\<you>\3D Objects` by default
+- Start screen with your recent projects; projects have names, saved inside the .msh
+- Recovery copy of unsaved work: if Meshwerk is force-closed or crashes, it offers to load it next time
 
 ### Why it's fast
 

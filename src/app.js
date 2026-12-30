@@ -16,6 +16,7 @@ import { initLaser, laserDown, laserMove, laserUp, hideLaser, laserFx } from './
 import { initPhysics, startPhysics, stopPhysics, physicsRunning, physicsState } from './physics.js';
 import { TOOLS, initMeasure, openMeasure, hideMeasure, measureHover, measureClick, measureFrame, measureGroup, measureKind, gapBetween } from './measure.js';
 import { initBore, openBore, boreHover, boreClick, hideBore, boreGhost, resizeBored, redrill, copyBore } from './bore.js';
+import { initWelcome, showWelcome, hideWelcome, askName, rememberProject, fileNameFor } from './welcome.js';
 import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
 import { unzipSync } from 'fflate';
@@ -46,6 +47,7 @@ const state = {
   selection: [],          // THREE.Mesh[] (ordered: first picked = primary)
   docPath: null,
   docName: 'Untitled',
+  projectName: null,      // what you called it (saved inside the .msh); null until you say
   dirty: false,
   pristineCopy: false,    // true while the scene equals the .3mf on disk
   bambu: null,            // set while editing a Bambu Studio project (see "Bambu Studio projects")
@@ -594,8 +596,74 @@ function markDirty() {
   state.version = (state.version || 0) + 1; // lets the Print tab tell when a slice is out of date
   state.dirty = true; state.pristineCopy = false;
   api.setDirty(true); updateTitle();
+  hideWelcome();
+  queueRecovery();
 }
-function markClean() { state.dirty = false; api.setDirty(false); updateTitle(); }
+function markClean() {
+  state.dirty = false; api.setDirty(false); updateTitle();
+  clearTimeout(recoveryTimer); recoveryTimer = 0;
+  api.recoveryClear();
+}
+
+// ----- recovery file: a copy of unsaved work, written shortly after each change -----
+let recoveryTimer = 0, recoveryWaiting = 0;
+function queueRecovery(delay = 1200) {
+  // while changes keep coming, still write at least every 15 seconds
+  if (recoveryTimer && performance.now() - recoveryWaiting > 15000) return;
+  if (!recoveryTimer) recoveryWaiting = performance.now();
+  clearTimeout(recoveryTimer);
+  recoveryTimer = setTimeout(writeRecovery, delay);
+}
+async function writeRecovery() {
+  recoveryTimer = 0;
+  if (!state.dirty) return;
+  // not in the middle of a drag, a long job, or the physics walk (objects are only visiting then)
+  if (state.busy || mouseHeld || physicsRunning()) { queueRecovery(800); return; }
+  try {
+    if (!state.objects.length) { await api.recoveryClear(); return; }
+    const bytes = await writeMsh(projectData());
+    if (state.dirty) await api.recoveryWrite(bytes, { name: state.docName, projectName: state.projectName, docPath: state.docPath, keepFormat: !!state.keepFormat });
+  } catch (e) { console.error(e); }
+}
+const projectData = () => ({ name: state.projectName, objects: state.objects, plates: state.plates, inlaysOf, camera: persp.position.toArray(), target: controls.target.toArray(), bambu: state.bambu });
+
+async function loadRecovery(rid) {
+  const r = await api.recoveryRead(rid);
+  if (!r) return false;
+  if (!(await importFiles([{ name: `${r.meta.name || 'Recovered'}.msh`, data: r.data, path: null }], { replace: true }))) return false;
+  state.docPath = r.meta.docPath || null;
+  state.projectName = r.meta.projectName || null;
+  state.docName = r.meta.name || 'Untitled';
+  state.keepFormat = !!r.meta.keepFormat;
+  if (state.bambu && state.docPath && extOf(state.docPath) === '3mf') await noteDisk(state.docPath);
+  await api.recoveryClaim(rid);
+  undoStack.length = 0; redoStack.length = 0;
+  markDirty();
+  toast('Recovered your unsaved work');
+  return true;
+}
+async function offerRecovery(found, busyWindow) {
+  const names = found.map((f) => `“${f.name}” (${new Date(f.time).toLocaleString()})`).join(', ');
+  const r = await ask('Load your recovered work?', `Meshwerk didn't close properly. There are unsaved changes in ${names}.`, ['Load', 'Delete', 'Not now']);
+  if (r === 1) for (const f of found) await api.recoveryDiscard(f.rid);
+  if (r !== 0) return;
+  const here = busyWindow ? null : found[0];
+  for (const f of found) if (f !== here) await api.newWindow(f.rid);
+  if (here) await loadRecovery(here.rid);
+}
+
+// ----- new project -----
+async function newProject() {
+  if (!(await confirmDiscard())) return;
+  const name = await askName({ ok: 'Create', skip: true });
+  if (name === null) return;
+  clearScene();
+  state.docPath = null; state.projectName = name || null; state.docName = name || 'Untitled'; markClean(); state.pristineCopy = false;
+  homeView(); refreshAll(); hideWelcome();
+}
+async function rememberOpen() {
+  if (state.docPath) await rememberProject(state.docPath, state.docName, await makeThumbnail());
+}
 function updateTitle() {
   $('#docname').textContent = state.docName + (state.dirty ? ' •' : '');
   api.setTitle(`${state.docName}${state.dirty ? ' •' : ''} - Meshwerk`);
@@ -1627,6 +1695,7 @@ async function importFiles(files, { replace = false } = {}) {
     const fromProject = made.some((m) => m.userData.fromProject);
     const view = made[0].userData.view;
     delete made[0].userData.view;
+    if (replace) state.loadedName = (view && view.name) || null;
     if (view && replace && view.plates > 1) { state.plates = view.plates; buildPlate(); }
     addObjects(made, { place: !fromProject && made.length === 1 });
     if (!fromProject && made.length > 1) { dropToPlate(made); }
@@ -1655,7 +1724,7 @@ async function openMsh(data, asProject) {
   if (!r.meshes.length) return [];
   if (asProject) {
     if (r.bambu) r.meshes[0].userData.project = r.bambu;
-    r.meshes[0].userData.view = { camera: r.camera, target: r.target, plates: r.plates };
+    r.meshes[0].userData.view = { camera: r.camera, target: r.target, plates: r.plates, name: r.name };
   } else {
     // added into another scene: its boxes must not link to ones already here, and it is no Bambu project
     relink(r.meshes);
@@ -1860,13 +1929,6 @@ async function confirmDiscard() {
   return r === 1;
 }
 
-async function newScene() {
-  if (!(await confirmDiscard())) return;
-  clearScene();
-  state.docPath = null; state.docName = 'Untitled'; markClean(); state.pristineCopy = false;
-  homeView(); refreshAll();
-}
-
 async function openFile() {
   const files = await api.openDialog({ title: 'Open' });
   if (!files.length) return;
@@ -1876,13 +1938,16 @@ async function openFile() {
 async function openLoaded(f) {
   // a file that failed to load must not become the save target of the scene still on screen
   if (!(await importFiles([f], { replace: true }))) return;
-  state.docName = stem(f.name);
+  hideWelcome();
+  state.projectName = extOf(f.name) === 'msh' ? state.loadedName : null;
+  state.docName = state.projectName || stem(f.name);
   state.docPath = ['3mf', 'msh'].includes(extOf(f.name)) ? f.path || null : null;
   state.keepFormat = false;
   if (state.bambu && state.docPath && extOf(state.docPath) === '3mf') await noteDisk(state.docPath);
   markClean();
   state.pristineCopy = !!state.docPath && extOf(state.docPath) === '3mf';
   undoStack.length = 0; redoStack.length = 0; updateTitle();
+  rememberOpen();
 }
 async function importDialog() {
   const files = await api.openDialog({ title: 'Add to scene', multi: true });
@@ -2007,9 +2072,10 @@ async function save() {
   if (extOf(state.docPath) === 'msh') {
     return await busy('Saving', async () => {
       try {
-        await api.writeFile(state.docPath, await writeMsh({ objects: state.objects, plates: state.plates, inlaysOf, camera: persp.position.toArray(), target: controls.target.toArray(), bambu: state.bambu }));
+        await api.writeFile(state.docPath, await writeMsh(projectData()));
       } catch (e) { console.error(e); toast(`Could not save: ${e.message}`, true); return false; }
       markClean(); state.pristineCopy = false;
+      rememberOpen();
       toast(`Saved ${fileName()}`);
       return true;
     });
@@ -2033,16 +2099,25 @@ async function save() {
       if (state.bambu) await noteDisk(state.docPath);
     } catch (e) { console.error(e); toast(`Could not save: ${e.message}`, true); return false; }
     markClean(); state.pristineCopy = true;
+    rememberOpen();
     toast(`Saved ${state.docName}.3mf`);
     return true;
   });
 }
 async function saveAs() {
   if (!state.objects.length) { toast('Nothing to save', true); return false; }
-  let p = await api.saveDialog(state.docName + '.msh', 'msh');
+  if (!state.projectName) {
+    const name = await askName({ ok: 'Save', value: state.docName === 'Untitled' ? '' : state.docName });
+    if (!name) return false;
+    state.projectName = state.docName = name; updateTitle();
+  }
+  let p = await api.saveDialog(fileNameFor(state.projectName) + '.msh', 'msh');
   if (!p) return false;
   if (!['msh', '3mf'].includes(extOf(p))) p += '.msh';
-  state.docPath = p; state.docName = stem(p.split(/[\\/]/).pop());
+  const file = stem(p.split(/[\\/]/).pop());
+  // a different file name picked in the Save box becomes the project's name
+  if (file !== fileNameFor(state.projectName)) state.projectName = file;
+  state.docPath = p; state.docName = state.projectName;
   state.keepFormat = true;
   return await save();
 }
@@ -2761,7 +2836,7 @@ const menu = $('#menu');
 $('#menuBtn').onclick = () => menu.classList.toggle('hidden');
 menu.onclick = (e) => { if (e.target === menu) menu.classList.add('hidden'); };
 const COMMANDS = {
-  new: newScene, newwin: () => api.newWindow(), open: openFile, import: importDialog, save, saveas: saveAs,
+  new: newProject, welcome: () => showWelcome(), newwin: () => api.newWindow(), open: openFile, import: importDialog, save, saveas: saveAs,
   'export-stl': () => exportAs('stl'), 'export-obj': () => exportAs('obj'), 'export-3mf': () => exportAs('3mf'),
   bambu: openInBambu, 'locate-bambu': locateBambu, exit: () => window.close(),
 };
@@ -2858,7 +2933,7 @@ window.addEventListener('keydown', (e) => {
   if (!$('#modal').classList.contains('hidden')) return;
   const k = e.key.toLowerCase();
   if (e.ctrlKey || e.metaKey) { // Cmd on macOS
-    const map = { n: e.shiftKey ? () => api.newWindow() : newScene, o: openFile, i: importDialog, s: e.shiftKey ? saveAs : save, p: openInBambu, z: e.shiftKey ? redo : undo, y: redo, d: duplicate, m: () => boolean('union'),
+    const map = { n: e.shiftKey ? () => api.newWindow() : newProject, o: openFile, i: importDialog, s: e.shiftKey ? saveAs : save, p: openInBambu, z: e.shiftKey ? redo : undo, y: redo, d: duplicate, m: () => boolean('union'),
       a: () => setSelection(state.objects.filter((m) => m.visible)) };
     if (map[k]) { e.preventDefault(); map[k](); }
     return;
@@ -2922,6 +2997,7 @@ api.onUpdateProgress((label, p) => {
 });
 api.onUpdateBeforeQuit(async () => {
   const ok = await confirmDiscard();
+  if (ok) await api.recoveryClear(); // chosen: don't offer it again after the update
   if (!ok) $('#busy').classList.add('hidden');
   return ok;
 });
@@ -2944,8 +3020,14 @@ if (api.platform === 'darwin') {
   homeView();
   resize();
   refreshUI();
+  initWelcome({ api, toast, newProject, openFile, open: async (f) => { if (await confirmDiscard()) await openLoaded(f); } });
+  const info = await api.startupInfo();
   const f = await api.startupFile();
+  if (info.recover) await loadRecovery(info.recover);
+  else if (info.orphans.length) await offerRecovery(info.orphans, !!f);
   if (f) await openLoaded(f);
+  else if (!state.objects.length && info.welcome) await showWelcome();
+  Object.assign(window.__forge, { writeRecovery, newProject, save, showWelcome });
 })();
 
 // debug hook for automated checks

@@ -93,7 +93,33 @@ let ELEVATED = false;
 const elevatedCheck = process.platform !== 'win32' ? Promise.resolve(false)
   : new Promise((res) => require('child_process').execFile('fltmc', { windowsHide: true }, (err) => res(!err))).then((v) => (ELEVATED = v));
 
-function createWindow(openPath = null) {
+// ---------- recovery files ----------
+// Each window keeps a copy of unsaved work here while you edit. A normal close removes it, so anything
+// left behind means Meshwerk was force-closed, crashed or lost power.
+const recoveryDir = () => path.join(app.getPath('userData'), 'recovery');
+const recoveryFile = (rid, ext) => path.join(recoveryDir(), `${rid}.${ext}`);
+const goodRid = (rid) => /^[\w-]+$/.test(String(rid));
+function dropRecovery(rid) {
+  if (!goodRid(rid)) return;
+  for (const ext of ['msh', 'json']) { try { fs.unlinkSync(recoveryFile(rid, ext)); } catch {} }
+}
+// left-over files that no open window is looking after, newest first
+function orphans() {
+  const taken = new Set([...winState.values()].map((s) => s.rid));
+  let names = [];
+  try { names = fs.readdirSync(recoveryDir()); } catch {}
+  return names.filter((n) => n.endsWith('.json')).map((n) => {
+    try {
+      const rid = n.slice(0, -5);
+      if (taken.has(rid) || !fs.existsSync(recoveryFile(rid, 'msh'))) return null;
+      return { ...JSON.parse(fs.readFileSync(recoveryFile(rid, 'json'), 'utf8')), rid };
+    } catch { return null; }
+  }).filter(Boolean).sort((a, b) => b.time - a.time);
+}
+let recoveryOffered = false;
+const newRid = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+function createWindow(openPath = null, recover = null) {
   // cascade new windows from the focused one, keeping them on screen
   const opts = TEST ? { x: -20000, y: -20000, width: 1400, height: 900, skipTaskbar: true, enableLargerThanScreen: true } : { width: 1400, height: 900 };
   const from = TEST ? null : BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows().at(-1);
@@ -127,7 +153,7 @@ function createWindow(openPath = null) {
       v8CacheOptions: 'bypassHeatCheck', // cache compiled JS from the first run on
     },
   });
-  winState.set(win, { dirty: false, forceClose: false, pendingOpen: openPath });
+  winState.set(win, { dirty: false, forceClose: false, pendingOpen: openPath, rid: recover || newRid(), recover });
 
   // never stay invisible: show even if the first paint is slow
   const reveal = () => { if (TEST) { win.setPosition(-20000, -20000); win.showInactive(); } else win.show(); };
@@ -135,7 +161,12 @@ function createWindow(openPath = null) {
   win.once('show', () => clearTimeout(showTimer));
   win.removeMenu();
   // never leave a blank window: reload if the page crashes or fails to load
-  win.webContents.on('render-process-gone', (_e, d) => { if (d.reason !== 'clean-exit' && !win.isDestroyed()) setTimeout(() => win.reload(), 300); });
+  win.webContents.on('render-process-gone', (_e, d) => {
+    if (d.reason === 'clean-exit' || win.isDestroyed()) return;
+    const st = winState.get(win);
+    if (st) { st.dirty = false; st.recover = st.rid; } // the reloaded page picks its work back up
+    setTimeout(() => win.reload(), 300);
+  });
   win.webContents.on('did-fail-load', (_e, code, _desc, _url, isMain) => { if (isMain && code !== -3 && !win.isDestroyed()) setTimeout(() => win.reload(), 500); });
   win.loadFile(path.join(__dirname, 'dist', 'index.html'));
   win.once('ready-to-show', () => {
@@ -162,7 +193,11 @@ function createWindow(openPath = null) {
       else if (r === 1) { st.forceClose = true; win.close(); }
     } finally { st.asking = false; }
   });
-  win.on('closed', () => { winState.delete(win); });
+  win.on('closed', () => {
+    const st = winState.get(win);
+    if (st && (st.forceClose || !st.dirty) && !st.recover) dropRecovery(st.rid);
+    winState.delete(win);
+  });
   return win;
 }
 
@@ -220,7 +255,32 @@ ipcMain.handle('app:startup-file', (e) => {
   try { return readModel(f); } catch { return null; }
 });
 
-ipcMain.handle('app:new-window', () => { createWindow(); });
+ipcMain.handle('app:new-window', (_e, rid) => { createWindow(null, rid && goodRid(rid) ? rid : null); });
+
+ipcMain.handle('app:startup-info', (e) => {
+  const st = winState.get(winOf(e));
+  const info = { welcome: !TEST || process.env.MESHWERK_WELCOME === '1', recover: (st && st.recover) || null, orphans: [] };
+  if (!recoveryOffered && !info.recover) { recoveryOffered = true; info.orphans = orphans(); }
+  return info;
+});
+ipcMain.handle('recovery:write', (e, data, meta) => {
+  const st = winState.get(winOf(e)); if (!st) return false;
+  fs.mkdirSync(recoveryDir(), { recursive: true });
+  // write beside, then swap in: a force-close mid-write must not spoil the last good copy
+  const tmp = recoveryFile(st.rid, 'tmp');
+  fs.writeFileSync(tmp, Buffer.from(data));
+  fs.renameSync(tmp, recoveryFile(st.rid, 'msh'));
+  fs.writeFileSync(recoveryFile(st.rid, 'json'), JSON.stringify({ ...meta, time: Date.now() }));
+  return true;
+});
+ipcMain.handle('recovery:clear', (e) => { const st = winState.get(winOf(e)); if (st && !st.recover) dropRecovery(st.rid); });
+ipcMain.handle('recovery:discard', (_e, rid) => dropRecovery(rid));
+ipcMain.handle('recovery:read', (_e, rid) => {
+  if (!goodRid(rid)) return null;
+  try { return { data: fs.readFileSync(recoveryFile(rid, 'msh')), meta: JSON.parse(fs.readFileSync(recoveryFile(rid, 'json'), 'utf8')) }; } catch { return null; }
+});
+// this window now looks after that file
+ipcMain.handle('recovery:claim', (e, rid) => { const st = winState.get(winOf(e)); if (st && goodRid(rid)) { st.rid = rid; st.recover = null; } });
 
 ipcMain.handle('dialog:open', async (e, opts = {}) => {
   const r = await dialog.showOpenDialog(winOf(e), {

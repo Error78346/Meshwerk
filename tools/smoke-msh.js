@@ -29,6 +29,7 @@ app.on('browser-window-created', (_e, win) => {
       await wait(1200);
       await js(`document.querySelector('#brDone') && document.querySelector('#brDone').click(); 0`);
       const before = await state(); log('before save: ' + before);
+      await js("window.__forge.state.projectName = 'Untitled'; 0");
       log('save: ' + await js(`window.__forge.save()`));
       log('save dialog: ' + JSON.stringify(asked[0]) + '   (want ...3D Objects\\\\Untitled.msh, msh,3mf)');
       log('file bytes: ' + fs.statSync(msh).size);

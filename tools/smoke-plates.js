@@ -43,6 +43,7 @@ app.on('browser-window-created', (_e, win) => {
       // empty plate in the middle is left out of the export
       await js(`window.__forge.addPlate(); 0`);
       log('4th (empty) plate: ' + await state());
+      await js("window.__forge.state.projectName = 'Untitled'; 0");
       log('save: ' + await js(`window.__forge.save()`));
       await js(`document.querySelector('#bambuBtn').click(); 0`); await wait(4000);
       log('exported plates (objects each): ' + plateList(copy) + '   (want 1/1/1)');
