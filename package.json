@@ -1,14 +1,14 @@
 {
   "name": "meshwerk",
   "productName": "Meshwerk",
-  "version": "1.25.2",
+  "version": "1.25.3",
   "description": "Fast 3D builder with one-click Bambu Studio integration",
   "main": "main.js",
   "author": {
     "name": "Error78346",
     "email": "Error78346@users.noreply.github.com"
   },
-  "license": "MIT",
+  "license": "Apache-2.0",
   "homepage": "https://github.com/Error78346/Meshwerk",
   "repository": "https://github.com/Error78346/Meshwerk",
   "build": {
@@ -20,6 +20,8 @@
       "preload.js",
       "updater.js",
       "package.json",
+      "LICENSE",
+      "NOTICE",
       "dist/**",
       "build/**"
     ],

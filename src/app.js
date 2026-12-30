@@ -2588,9 +2588,14 @@ function buildRibbon() {
 // Top row: Edit / Slice / Print / Help. Edit has its own row of tabs (Insert, Object, Modify, …).
 let uiMode = 'edit', lastEditTab = 'insert';
 document.body.classList.add('mode-edit');
+function dropTabTool(leaving = false) {
+  const home = { sculpt: 'sculpt', laser: 'edit' }[state.tool];
+  if (home && (leaving || currentTab !== home)) setTool(null);
+}
 function setUiMode(mode) {
   uiMode = mode;
   for (const m of ['edit', 'slice', 'print', 'physics', 'help']) document.body.classList.toggle('mode-' + m, m === mode);
+  if (mode !== 'edit') dropTabTool(true);
   if (mode !== 'physics') stopPhysics();
   document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('active', x.dataset.mode === mode));
   currentTab = { edit: lastEditTab, slice: 'slice', print: 'printer', help: 'help', physics: 'view' }[mode];
@@ -2603,6 +2608,7 @@ function setUiMode(mode) {
 document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => setUiMode(b.dataset.mode));
 document.querySelectorAll('#subtabs button').forEach((b) => b.onclick = () => {
   currentTab = lastEditTab = b.dataset.tab;
+  dropTabTool();
   document.querySelectorAll('#subtabs button').forEach((x) => x.classList.toggle('active', x === b));
   buildRibbon();
 });

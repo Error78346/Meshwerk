@@ -1,56 +1,103 @@
 # Meshwerk
 
-A fast 3D builder for Windows with integration with Bambu Studio.
-
 ![icon](build/icon.png)
+
+A fast 3D builder for making and fixing things to print, with Bambu Studio built into the workflow. If you miss Microsoft 3D Builder, this is for you.
+
+- [Download](#download)
+- [What it does](#what-it-does)
+- [Shortcuts](#shortcuts)
+- [Building from source](#building-from-source)
+- [License and credit](#license-and-credit)
 
 ## Download
 
-Grab `Meshwerk-Setup-x.y.z.exe` from the [latest release](https://github.com/Error78346/Meshwerk/releases/latest) and run it. Meshwerk checks for new releases on startup (and from **Help › Check for updates**) and can install them for you.
+Get `Meshwerk-Setup-x.y.z.exe` from the [latest release](https://github.com/Error78346/Meshwerk/releases/latest) and run it. Everything Meshwerk needs is inside the installer. It checks for new releases when it starts (and from **Help › Check for updates**) and can install them for you.
+
+[Bambu Studio](https://bambulab.com/en/download/studio) is optional. It is needed for **Open in Bambu Studio**, slicing and printing. Without it, the button at the top is a Save button.
 
 ### macOS and Linux
 
-macOS (`Meshwerk-x.y.z-mac-arm64.dmg` for Apple Silicon, `Meshwerk-x.y.z-mac-x64.dmg` for Intel) and Linux (`.AppImage`, `.deb`, `.tar.gz`) builds are on the same release page. They are built automatically with **GitHub Actions** on GitHub's macOS and Linux runners, not on my own machines.
+macOS (`-mac-arm64.dmg` for Apple Silicon, `-mac-x64.dmg` for Intel) and Linux (`.AppImage`, `.deb`, `.tar.gz`) builds are added to the same release by GitHub Actions, usually a little after the Windows installer.
 
 > [!WARNING]
-> - **The macOS app is not signed or notarized by Apple.** I don't have access to a Mac to do the signing, so macOS will warn that the app is from an unidentified developer (or say it's "damaged"). To open it anyway: right-click Meshwerk in Applications → **Open** → **Open**. If macOS still refuses, run this in Terminal:
->   `xattr -dr com.apple.quarantine /Applications/Meshwerk.app`
+> - **The macOS app is not signed or notarized by Apple**, so macOS will say it is from an unidentified developer (or "damaged"). Right-click Meshwerk in Applications › **Open** › **Open**. If it still refuses, run `xattr -dr com.apple.quarantine /Applications/Meshwerk.app` in Terminal.
 > - **The macOS and Linux builds haven't been tested on real hardware.** If something is broken, please [open an issue](https://github.com/Error78346/Meshwerk/issues).
-> - **Only the Windows version updates itself.** On macOS and Linux, Meshwerk tells you when a new version is out and downloads it, but you install it yourself.
-> - **Linux AppImage:** make it executable before running it: `chmod +x Meshwerk-*.AppImage`
+> - **Only the Windows version updates itself.** The others tell you about a new version and download it, and you install it.
+> - **Linux AppImage:** make it executable first: `chmod +x Meshwerk-*.AppImage`
 
-## Features
+## What it does
 
-- Shapes: cube, cylinder, sphere, cone, torus, pyramid, tube, wedge, star, 3D text
-- Open / add STL, OBJ, PLY and 3MF; save as 3MF; export STL, OBJ, 3MF
-- Move, rotate, scale with gizmo or exact sizes in mm; drag objects on the plate
-- Merge, subtract, intersect, split, simplify, repair, mirror, lay on face, arrange
-- Per-object colors (saved into the 3MF)
-- **Sculpt** tab: pull, push, grab, smooth, inflate, flatten and pinch, with mirroring
-- Materials (steel, wood, glass, rubber and more) that change how objects look, weigh and behave
-- Group / Ungroup (Ctrl+G, Ctrl+Shift+G)
-- **Physics** tab: walk around your design, push, mine, place, pick up and throw things (E inventory, F5 view). Grouped or merged objects stay together. If the official Minecraft Launcher or Prism Launcher is installed, your character wears your skin: only the skin picture is read, on your PC, and nothing is sent anywhere. Not affiliated with Mojang or Microsoft
-- Without Bambu Studio installed, the top button is a Save button
-- **Open in Bambu Studio** (Ctrl+P): writes `<name>_bambu.3mf` next to your file and opens it in Bambu Studio
-- As many windows as you like (Ctrl+Shift+N, or just launch it again) - they share one process, so new windows open instantly
-- Infinite build floor with your printer's bed outlined; middle-drag orbits at any time, right-drag pans
-- Saves to `C:\Users\<you>\3D Objects` by default
-- Start screen with your recent projects; projects have names, saved inside the .msh
-- Recovery copy of unsaved work: if Meshwerk is force-closed or crashes, it offers to load it next time
+### Projects and files
+- Start screen with **New project**, **Open** and your recent projects
+- Projects have names; save as `.msh`, which keeps everything editable: shape settings, drilled holes, inlays, materials, plates and the view
+- A recovery copy of unsaved work: after a force-close or crash, Meshwerk offers to load it
+- Open or add STL, OBJ, PLY, 3MF, GLB and glTF, including textures and colours; export STL, OBJ and 3MF
+- Turn icons, images and SVGs into 3D
+- As many windows as you like
+- Saves to `3D Objects` by default
 
-### Why it's fast
+### Making things
+- Cube, cylinder, sphere, cone, torus, pyramid, tube, wedge, star and 3D text
+- Editable boxes, with linked lids if you want them, and a library of hooks, loops, brackets, gears and more
+- Exact sizes in mm, move / rotate / scale handles, snapping between objects
+- Holes that keep their diameter when you resize the object
+- Bottom inlays: flush text or shapes in a second colour
+- Merge, subtract, intersect, split (at any angle), simplify, repair, mirror, lay on face, extrude down, arrange
+- Group and ungroup
+- Several build plates
 
-- Renders only when something changes: no GPU use while idle
-- BVH-accelerated picking and booleans; cached bounding boxes, so big meshes drag smoothly
-- Uses every CPU core: a worker pool (one per core) runs booleans as a parallel tree (8 objects = 3 rounds), splits top and bottom at once, and simplifies, repairs, loads and saves one object per core
-- BVHs are built on the workers too, so the UI thread never touches big meshes; the dedicated GPU is forced on for rendering
+### Sculpt, paint and measure
+- **Sculpt:** pull, push, grab, smooth, inflate, flatten and pinch, with mirroring
+- **Paint:** any colour per object, and materials (plastic, steel, iron, aluminium, copper, gold, wood, glass, rubber, stone, ice, foam) that change how it looks, weighs and behaves
+- **Measure:** distance, the live gap between two objects, size, angle between faces, diameter, wall thickness, and volume with weight
 
-## Building
+### Physics
+Walk around your design at your own size. Push things, mine them, place them again, and pick them up and throw them in the overhead view. Grouped or merged objects stay together; separate ones don't. **E** opens the inventory and **F5** changes the view. Leaving puts your design back unless you choose to keep the changes.
 
-Requires Node.js and [Inno Setup](https://jrsoftware.org/isinfo.php) (6 or 7).
+If the official Minecraft Launcher or Prism Launcher is installed, your character wears your skin. Only the skin picture is used; it is read on your computer and nothing is sent anywhere. Meshwerk is not affiliated with Mojang or Microsoft.
+
+### Printing with Bambu
+- **Open in Bambu Studio** writes `<name>_bambu.3mf` next to your file, plates included, and opens it
+- Opening a Bambu Studio project keeps its print settings
+- **Slice** and **Print** tabs: slice with Bambu Studio's engine, then send to a printer on your network or hand off to Bambu Connect, and follow temperatures and progress
+
+### Fast on big models
+Renders only when something changes, uses every CPU core for booleans, repair, loading and saving, and uses the dedicated GPU.
+
+## Shortcuts
+
+| Keys | Action |
+|---|---|
+| Ctrl+N / Ctrl+Shift+N | New project / new window |
+| Ctrl+O, Ctrl+I | Open, add a model to the scene |
+| Ctrl+S / Ctrl+Shift+S | Save / save as |
+| Ctrl+P | Open in Bambu Studio |
+| Ctrl+Z / Ctrl+Y | Undo / redo |
+| Ctrl+D, Ctrl+A, Delete | Duplicate, select all, delete |
+| Ctrl+M | Merge |
+| Ctrl+G / Ctrl+Shift+G | Group / ungroup |
+| W, E, R | Move, rotate, scale |
+| F, Home, End | Zoom to selection, home view, drop to plate |
+| PgUp / PgDn | Lift up / down (Shift for 10 mm) |
+| Middle-drag / right-drag | Orbit / pan |
+
+**In Physics:** WASD to walk, Shift to run, Space to jump, click to push, hold to mine (first and third person) or to pick up and throw (overhead), right-click to place, R to reset, Esc to leave.
+
+## Building from source
+
+Needs Node.js, and [Inno Setup](https://jrsoftware.org/isinfo.php) 6 or 7 for the Windows installer.
 
 ```powershell
 npm install
 npm start            # run from source
-npm run installer    # out/Meshwerk-win32-x64/Meshwerk.exe + release/Meshwerk-Setup-<version>.exe
+npm run installer    # out/Meshwerk-win32-x64 + release/Meshwerk-Setup-<version>.exe
 ```
+
+## License and credit
+
+Meshwerk is licensed under the [Apache License 2.0](LICENSE). You're welcome to use it, change it and build on it, including commercially. If you share it or something made from its code, keep the license and the [NOTICE](NOTICE) file that credits the original author, and say what you changed.
+
+Meshwerk is built on [Electron](https://www.electronjs.org/), [three.js](https://threejs.org/), [three-mesh-bvh](https://github.com/gkjohnson/three-mesh-bvh), [three-bvh-csg](https://github.com/gkjohnson/three-bvh-csg), [Rapier](https://rapier.rs/), [fflate](https://github.com/101arrowz/fflate), [opentype.js](https://opentype.js.org/), [MQTT.js](https://github.com/mqttjs/MQTT.js) and [basic-ftp](https://github.com/patrickjuchli/basic-ftp), each under its own license.
+
+Bambu Studio and Bambu Connect are Bambu Lab's. Meshwerk is not affiliated with Bambu Lab.

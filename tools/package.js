@@ -6,7 +6,7 @@ const pkg = require('../package.json');
 const author = (pkg.author && pkg.author.name) || pkg.author;
 
 const root = path.join(__dirname, '..');
-const keep = [/^\/main\.js$/, /^\/preload\.js$/, /^\/updater\.js$/, /^\/package\.json$/, /^\/dist(\/|$)/, /^\/build(\/|$)/];
+const keep = [/^\/main\.js$/, /^\/preload\.js$/, /^\/updater\.js$/, /^\/package\.json$/, /^\/LICENSE$/, /^\/NOTICE$/, /^\/dist(\/|$)/, /^\/build(\/|$)/];
 
 packager({
   dir: root,
