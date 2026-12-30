@@ -1,10 +1,13 @@
 // A little something extra: hold the mouse on an object and it burns its way in.
 import * as THREE from 'three';
+import { MAX_SPOTS } from './scorch.js';
+import { dress } from './matter.js';
 
 let ctx = null;
 let fx = null;
 let beam = null;   // { ev, held, cuts }
-const RADIUS = 1.1, BITE = 1.6;
+// a fine diode-laser spot: a narrow kerf with a wider blackened edge
+const RADIUS = 0.3, BITE = 0.45, CHAR = 1.3, STEP_PX = 3, MAX_CUTS = 10;
 
 export function initLaser(context) {
   ctx = context;
@@ -32,7 +35,7 @@ function aim(hit) {
   const P = fx.userData.line.geometry.attributes.position;
   P.setXYZ(0, from.x, from.y, from.z); P.setXYZ(1, hit.point.x, hit.point.y, hit.point.z); P.needsUpdate = true;
   fx.userData.glow.position.copy(hit.point);
-  fx.userData.glow.scale.setScalar(5 + Math.random() * 3);
+  fx.userData.glow.scale.setScalar(1.8 + Math.random() * 1.2);
   fx.visible = true;
   ctx.requestRender();
 }
@@ -41,11 +44,12 @@ export async function laserDown(ev) {
   beam = { ev, held: true, cuts: 0 };
   const mine = beam;
   while (beam === mine && mine.held) {
-    const hit = ctx.pick(mine.ev);
+    const at = { clientX: mine.ev.clientX, clientY: mine.ev.clientY };
+    const hit = ctx.pick(at);
     aim(hit);
     if (hit) {
       if (ctx.inlaysOf(hit.object).length) { ctx.toast('The inlay deflects it. Remove the inlay first', true); break; }
-      try { await burn(hit, mine); } catch (e) { console.error(e); ctx.toast('That part will not burn (try Modify › Repair)', true); break; }
+      try { await burn(at, hit, mine); } catch (e) { console.error(e); ctx.toast('That part will not burn (try Modify › Repair)', true); break; }
     }
     await new Promise((r) => setTimeout(r, 30));
   }
@@ -54,21 +58,59 @@ export async function laserDown(ev) {
 export function laserMove(ev) { if (beam) { beam.ev = ev; aim(ctx.pick(ev)); } else aim(ctx.pick(ev)); }
 export function laserUp() { if (beam) { beam.held = false; beam = null; } if (fx) { fx.visible = false; ctx.requestRender(); } }
 
-async function burn(hit, mine) {
-  const mesh = hit.object;
-  const dir = ctx.rayFrom(mine.ev).direction.clone();
-  const cut = new THREE.CylinderGeometry(RADIUS, RADIUS, BITE + 1, 14);
+// the places to hit between the last shot and this one, so a moving beam draws a line, not dots
+function path(at, hit, mine) {
+  const shots = [];
+  const from = mine.last;
+  if (from && from.mesh === hit.object) {
+    const n = Math.min(MAX_CUTS, Math.ceil(Math.hypot(at.clientX - from.x, at.clientY - from.y) / STEP_PX));
+    for (let i = 1; i < n; i++) {
+      const p = { clientX: from.x + (at.clientX - from.x) * i / n, clientY: from.y + (at.clientY - from.y) * i / n };
+      const h = ctx.pick(p);
+      if (h && h.object === hit.object) shots.push({ at: p, point: h.point.clone() });
+    }
+  }
+  shots.push({ at, point: hit.point.clone() });
+  mine.last = { mesh: hit.object, x: at.clientX, y: at.clientY };
+  return shots;
+}
+
+function cutterFor({ at, point }) {
+  const dir = ctx.rayFrom(at).direction.clone();
+  const cut = new THREE.CylinderGeometry(RADIUS, RADIUS, BITE + 1, 10);
   // a little turn and wobble each time, so the next shot never lands exactly on a corner of the last cut
   cut.rotateY(Math.random() * Math.PI);
-  cut.translate((Math.random() - 0.5) * 0.3, 0, (Math.random() - 0.5) * 0.3);
+  cut.translate((Math.random() - 0.5) * 0.06, 0, (Math.random() - 0.5) * 0.06);
   cut.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir));
-  cut.translate(...hit.point.clone().addScaledVector(dir, (BITE - 1) / 2).toArray());
+  cut.translate(...point.clone().addScaledVector(dir, (BITE - 1) / 2).toArray());
   const cutter = new THREE.Mesh(cut);
   cutter.updateMatrixWorld(true);
-  const a = ctx.localItem(mesh), b = ctx.localItem(cutter);
-  const [r] = await ctx.job('csg', { op: 'subtract', items: [a, b], final: true }, ctx.itemTransfers([a, b]));
+  return cutter;
+}
+
+// blackens around each shot
+function scorch(mesh, shots) {
+  const size = mesh.getWorldScale(new THREE.Vector3());
+  const r = CHAR / ((Math.abs(size.x) + Math.abs(size.y) + Math.abs(size.z)) / 3 || 1);
+  const spots = [...(mesh.userData.scorch || [])];
+  for (const { point } of shots) {
+    const p = mesh.worldToLocal(point.clone());
+    if (spots.slice(-60).some((s) => Math.hypot(s[0] - p.x, s[1] - p.y, s[2] - p.z) < r * 0.3)) continue;
+    spots.push([+p.x.toFixed(3), +p.y.toFixed(3), +p.z.toFixed(3), +(r * (0.85 + Math.random() * 0.3)).toFixed(3)]);
+  }
+  mesh.userData.scorch = spots.slice(-MAX_SPOTS);
+  dress(mesh);
+}
+
+async function burn(at, hit, mine) {
+  const mesh = hit.object;
+  mesh.updateMatrixWorld(true);
+  const shots = path(at, hit, mine);
+  const items = [ctx.localItem(mesh), ...shots.map((s) => ctx.localItem(cutterFor(s)))];
+  const [r] = await ctx.job('csg', { op: 'subtract', items, final: true }, ctx.itemTransfers(items));
   if (!ctx.state.objects.includes(mesh)) return;
   if (!mine.cuts++) ctx.pushUndo();
+  scorch(mesh, shots);
   const g = ctx.geometryFromArrays(r);
   if (!g.attributes.position.count) { ctx.removeObjects([mesh]); ctx.done(); return; }
   mesh.updateMatrixWorld(true);

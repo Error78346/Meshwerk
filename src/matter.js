@@ -1,5 +1,6 @@
 // What an object is made of (Paint › Material): how it looks, what it weighs and how it behaves in Physics.
 import * as THREE from 'three';
+import { fillScorch, scorchShader } from './scorch.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 
 // density in g/cm³; friction and bounce are used by the physics sim
@@ -38,10 +39,26 @@ function grain(shader) {
 }
 
 // makes the object's material match what it is (and its sculpted look); cheap to call again and again
+// textured objects keep their own materials; they only ever gain scorch marks
+function char(m, spots) {
+  for (const mt of [].concat(m.material)) {
+    if (!charred.has(mt)) {
+      charred.add(mt);
+      mt.onBeforeCompile = (shader) => scorchShader(mt, shader);
+      mt.customProgramCacheKey = () => 'scorch';
+      mt.needsUpdate = true;
+    }
+    fillScorch(mt, spots);
+  }
+}
+const charred = new WeakSet();
+
 export function dress(m) {
-  if (m.userData.appearance || Array.isArray(m.material) || !m.material.isMeshStandardMaterial) return;
-  const key = `${m.userData.matter || ''}|${m.geometry.userData.sculpt ? 1 : 0}`;
+  const spots = m.userData.scorch;
+  if (m.userData.appearance || Array.isArray(m.material) || !m.material.isMeshStandardMaterial) { if (spots) char(m, spots); return; }
+  const key = `${m.userData.matter || ''}|${m.geometry.userData.sculpt ? 1 : 0}${spots ? '|s' : ''}`;
   const mt = m.material;
+  if (spots) fillScorch(mt, spots);
   if ((mt.userData.dressed || '|0') === key) return;
   const k = matterOf(m);
   mt.userData.dressed = key;
@@ -52,7 +69,8 @@ export function dress(m) {
   mt.envMap = k && (k.metalness > 0.5 || k.opacity) ? env : null;
   mt.envMapIntensity = 0.9;
   mt.flatShading = !!m.geometry.userData.sculpt;
-  mt.onBeforeCompile = k && k.grain ? grain : () => {};
-  mt.customProgramCacheKey = () => (k && k.grain ? 'wood' : '');
+  const wood = k && k.grain;
+  mt.onBeforeCompile = (shader) => { if (wood) grain(shader); if (spots) scorchShader(mt, shader); };
+  mt.customProgramCacheKey = () => `${wood ? 'wood' : ''}${spots ? 'scorch' : ''}`;
   mt.needsUpdate = true;
 }

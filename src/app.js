@@ -557,7 +557,7 @@ function triCount(m) { const g = m.geometry; return (g.index ? g.index.count : g
 const undoStack = [], redoStack = [];
 function snapshot() {
   return {
-    objects: state.objects.map((m) => ({ m, g: m.geometry, p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.clone(), c: m.userData.color, e: m.userData.extruder, n: m.name, v: m.visible, mk: m.userData.matter, gr: m.userData.group, mat: m.material, ap: m.userData.appearance })),
+    objects: state.objects.map((m) => ({ m, g: m.geometry, p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.clone(), c: m.userData.color, e: m.userData.extruder, n: m.name, v: m.visible, mk: m.userData.matter, sc: m.userData.scorch, gr: m.userData.group, mat: m.material, ap: m.userData.appearance })),
     selection: state.selection.slice(),
     plates: state.plates, activePlate: state.activePlate,
   };
@@ -574,7 +574,7 @@ function restore(snap) {
   for (const o of snap.objects) {
     const m = o.m;
     m.geometry = o.g; m.position.copy(o.p); m.quaternion.copy(o.q); m.scale.copy(o.s);
-    m.name = o.n; m.visible = o.v; m.userData.extruder = o.e; m.userData.matter = o.mk; m.userData.group = o.gr;
+    m.name = o.n; m.visible = o.v; m.userData.extruder = o.e; m.userData.matter = o.mk; m.userData.scorch = o.sc; m.userData.group = o.gr;
     // material(s) back as they were (keeps textures / per-part colors), then the plain color
     if (o.mat) { m.material = o.mat; m.userData.appearance = o.ap; m.userData.color = o.c; if (!o.ap && m.material.color) m.material.color.set(o.c); }
     else setColor(m, o.c);
@@ -1119,6 +1119,7 @@ function duplicate() {
     c.position.copy(m.position); c.quaternion.copy(m.quaternion); c.scale.copy(m.scale);
     c.position.x += size.x + 5;
     c.userData.matter = m.userData.matter;
+    c.userData.scorch = m.userData.scorch;
     // the copies of a group form their own group
     if (m.userData.group) c.userData.group = regroup.get(m.userData.group) || regroup.set(m.userData.group, `${m.userData.group}.${nextId}`).get(m.userData.group);
     c.userData.id = nextId++; c.userData.color = m.userData.color; c.userData.extruder = m.userData.extruder; c.name = m.name + ' copy';

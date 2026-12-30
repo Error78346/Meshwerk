@@ -61,7 +61,7 @@ export async function writeMsh({ objects, plates = 1, inlaysOf, camera, target, 
   const out = [];
   for (const m of objects) {
     m.updateMatrix();
-    const o = { ...placed(m), visible: m.visible, color: m.userData.color, extruder: m.userData.extruder, matter: m.userData.matter, group: m.userData.group };
+    const o = { ...placed(m), visible: m.visible, color: m.userData.color, extruder: m.userData.extruder, matter: m.userData.matter, scorch: m.userData.scorch, group: m.userData.group };
     if (m.userData.appearance) {
       o.appearance = [];
       for (const a of m.userData.appearance.materials) o.appearance.push({ color: a.color, vertexColors: !!a.vertexColors, texture: await texture(a.texture) });
@@ -141,6 +141,7 @@ export async function readMsh(data, { makeMaterial, nextId }) {
     m.userData.color = o.color;
     m.userData.extruder = o.extruder;
     if (o.matter) m.userData.matter = o.matter;
+    if (o.scorch) m.userData.scorch = o.scorch;
     if (o.group) m.userData.group = o.group;
     if (o.appearance) m.userData.appearance = { materials: o.appearance.map((a) => ({ color: a.color, vertexColors: a.vertexColors, texture: tex(a.texture) })) };
     m.visible = o.visible;
