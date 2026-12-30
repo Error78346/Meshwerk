@@ -380,9 +380,9 @@ body.mode-print #side { display: none; }
 .m-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; line-height: 1.6; }
 .m-row span { color: var(--muted); }
 
-#egg { align-self: flex-end; margin: 0 4px 2px auto; width: 18px; height: 18px; padding: 2px; border-radius: 3px; color: #fff; opacity: 0.16; }
-#egg svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; }
-#egg:hover { opacity: 0.6; }
+#egg { align-self: flex-end; margin: 0 4px 2px auto; width: 22px; height: 22px; padding: 2px; border-radius: 3px; color: #fff; opacity: 0.42; }
+#egg svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+#egg:hover { opacity: 0.8; }
 #egg.on { opacity: 1; color: #ff4d4d; }
 body.mode-physics #subtabs, body.mode-physics #ribbon, body.mode-physics #side, body.mode-physics #objbar, body.mode-physics #viewctl,
 body.mode-physics #toolpanel, body.mode-physics #stats, body.mode-physics #hint, body.mode-physics #mlabels,
