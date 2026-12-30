@@ -370,3 +370,10 @@ body.mode-print #side { display: none; }
 .plate-row button { min-width: 26px; height: 24px; border-radius: 4px; }
 .plate-row button:hover { background: #3a3a3a; }
 .plate-row button.active { background: var(--accent); color: #fff; }
+
+#mlabels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.mlabel { position: absolute; left: 0; top: 0; background: #fff; color: #111; border: 2px solid #333; border-radius: 4px; padding: 1px 6px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.m-card { margin-top: 8px; padding: 6px 8px; background: rgba(255,255,255,0.05); border-radius: 4px; user-select: text; }
+.m-title { font-weight: 600; margin-bottom: 3px; overflow-wrap: anywhere; }
+.m-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; line-height: 1.6; }
+.m-row span { color: var(--muted); }

@@ -10,6 +10,7 @@ import { SHAPES, makeShape, loadFont, makeText, getFont } from './shapes.js';
 import { fontPicker, lastFont } from './fontpicker.js';
 import { writeMsh, readMsh } from './project.js';
 import * as PL from './plates.js';
+import { TOOLS, initMeasure, openMeasure, hideMeasure, measureHover, measureClick, measureFrame, measureGroup, measureKind, gapBetween } from './measure.js';
 import { initBore, openBore, boreHover, boreClick, hideBore, boreGhost, resizeBored, redrill, copyBore } from './bore.js';
 import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
 import { initInlay, openInlay, inlaysOf, attachInlayWorld, readPartsConfig, inlayPreviewReady } from './inlay.js';
@@ -100,7 +101,7 @@ let renderQueued = false;
 function requestRender() {
   if (renderQueued) return;
   renderQueued = true;
-  requestAnimationFrame(() => { renderQueued = false; updateFloor(); fitGizmo(); renderer.render(scene, camera); });
+  requestAnimationFrame(() => { renderQueued = false; updateFloor(); fitGizmo(); renderer.render(scene, camera); measureFrame(); });
 }
 // Keep the arrows / rings / handles inside the view: near an edge the gizmo shrinks (down to about a sixth)
 // just enough to fit, and grows back to normal when there's room again.
@@ -610,7 +611,7 @@ function setSelection(list) {
 }
 function updateGizmo() {
   const sel = state.selection;
-  if (!sel.length || state.tool === 'layflat' || state.tool === 'bore') { transform.detach(); selBox.visible = false; requestRender(); return; }
+  if (!sel.length || state.tool === 'layflat' || state.tool === 'bore' || state.tool === 'measure') { transform.detach(); selBox.visible = false; requestRender(); return; }
   const b = worldBox(sel);
   selBox.box.copy(b); selBox.visible = true;
   const c = new THREE.Vector3(); b.getCenter(c);
@@ -932,7 +933,7 @@ viewport.addEventListener('pointerdown', (ev) => {
 window.addEventListener('pointerup', (ev) => {
   if (ev.button !== 1 || !midDown) return;
   const d = midDown; midDown = null;
-  if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 4 || performance.now() - d.t > 600 || state.busy || state.tool === 'layflat' || state.tool === 'bore') return;
+  if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 4 || performance.now() - d.t > 600 || state.busy || state.tool === 'layflat' || state.tool === 'bore' || state.tool === 'measure') return;
   const hit = pick(ev); if (!hit) return;
   const group = state.selection.includes(hit.object) ? state.selection.slice() : [hit.object];
   if (group !== state.selection) setSelection(group);
@@ -951,6 +952,7 @@ viewport.addEventListener('pointerdown', (ev) => {
   if (transform.dragging || transform.axis) { controls.enabled = false; down = { x: ev.clientX, y: ev.clientY, gizmo: true }; return; } // gizmo has it
   const hit = pick(ev);
   down = { x: ev.clientX, y: ev.clientY, hit, moved: false };
+  if (state.tool === 'measure') { down = { x: ev.clientX, y: ev.clientY, moved: false, gizmo: true, measure: true }; return; } // drag still orbits
   if (state.tool === 'bore') { down = { x: ev.clientX, y: ev.clientY, moved: false, gizmo: true, bore: hit }; return; } // drag still orbits
   if (state.tool === 'layflat') {
     // clicking a face lays it flat; dragging empty space still orbits
@@ -977,6 +979,7 @@ viewport.addEventListener('pointerdown', (ev) => {
 
 viewport.addEventListener('pointermove', (ev) => {
   if (state.tool === 'bore' && ev.target === renderer.domElement && !ev.buttons && !state.busy) boreHover(pick(ev));
+  if (state.tool === 'measure' && ev.target === renderer.domElement && !ev.buttons && !state.busy) measureHover(ev);
   if (!down) return;
   if (Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 3) down.moved = true;
   const d = down.drag;
@@ -998,6 +1001,7 @@ window.addEventListener('pointerup', (ev) => {
   if (!down.gizmo && !down.moved && !down.hit && ev.target === renderer.domElement && state.tool !== 'layflat') setSelection([]);
   if (down.drag && down.drag.undoPushed) refreshAll();
   if (down.bore && !down.moved && state.tool === 'bore') boreClick(down.bore);
+  if (down.measure && !down.moved && state.tool === 'measure' && ev.target === renderer.domElement) measureClick(ev);
   down = null;
   controls.enabled = true;
 });
@@ -1410,11 +1414,12 @@ function setTool(t) {
   if (panel.contains(document.activeElement)) document.activeElement.blur();
   state.tool = t;
   if (t !== 'bore') hideBore();
+  if (t !== 'measure') hideMeasure();
   // panels that configure particular objects close by themselves when those are deselected
   state.toolTargets = ['shape', 'split', 'simplify', 'inlay'].includes(t) ? state.selection.slice() : null;
   splitPlane.visible = splitArrow.visible = false;
   panel.classList.toggle('hidden', !t || t === 'layflat');
-  renderer.domElement.style.cursor = t === 'layflat' || t === 'bore' ? 'crosshair' : '';
+  renderer.domElement.style.cursor = t === 'layflat' || t === 'bore' || t === 'measure' ? 'crosshair' : '';
   if (t === 'layflat') toast('Click the face that should sit on the plate (Esc to cancel)');
   updateGizmo();
   buildRibbon();
@@ -2176,15 +2181,15 @@ async function makeThumbnail() {
     cam.near = Math.max(0.5, dist / 2000); cam.far = dist + r * 4; cam.updateProjectionMatrix(); // huge models (e.g. a 349 m city area)
     cam.lookAt(c);
     const light = keyLight.clone(); cam.add(light); scene.add(cam);
-    const vis = [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible, boreGhost().visible];
-    plateGroup.visible = selBox.visible = gizmo.visible = splitPlane.visible = splitArrow.visible = boreGhost().visible = false;
+    const vis = [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible, boreGhost().visible, measureGroup().visible];
+    plateGroup.visible = selBox.visible = gizmo.visible = splitPlane.visible = splitArrow.visible = boreGhost().visible = measureGroup().visible = false;
     for (const m of state.selection) setEmissive(m, 0);
     renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear();
     renderer.render(scene, cam);
     const px = new Uint8Array(size * size * 4);
     renderer.readRenderTargetPixels(rt, 0, 0, size, size, px);
     renderer.setRenderTarget(null);
-    [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible, boreGhost().visible] = vis;
+    [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible, boreGhost().visible, measureGroup().visible] = vis;
     for (const m of state.selection) setEmissive(m, 0x0b3d1c);
     scene.remove(cam); rt.dispose();
     const canvas = new OffscreenCanvas(size, size);
@@ -2330,6 +2335,7 @@ const TABS = {
       field('', `<div class="note" style="max-width:220px">Colors are saved in the 3MF and show up in Bambu Studio as object colors.</div>`),
     ];
   },
+  measure: () => Object.entries(TOOLS).map(([k, t]) => btn(ICONS[t.icon], t.name, () => openMeasure(k), state.tool === 'measure' && measureKind() === k, !state.objects.length)),
   view: () => [
     btn(ICONS.home, 'Home', homeView),
     btn(ICONS.top, 'Top', () => viewDir('top')),
@@ -2879,6 +2885,10 @@ initAddPanel({
 });
 Object.assign(window.__forge, { openAdd, openLibrary, openImageOptions, liftBy, centerOnPlate, extrudeDown, cam: () => camera, controls });
 
+// Edit › Measure (src/measure.js)
+initMeasure({ state, scene, viewport, panel, setTool: (t) => setTool(t), toast, pick, worldBox, requestRender, cam: () => camera, refreshRibbon: () => buildRibbon() });
+Object.assign(window.__forge, { openMeasure, gapBetween });
+
 // Modify › Bore hole (src/bore.js)
 initBore({
   state, scene, panel, setTool, toast, busy, job, localItem, itemTransfers, geometryFromArrays, createObject, inherit, pushUndo,
@@ -2901,7 +2911,7 @@ initShapeParams({ state, panel, setTool, toast, pushUndo, worldBox, prepGeometry
 $('#shapeBtn').onclick = openShapeSettings;
 // double-click a shape to open its settings
 viewport.addEventListener('dblclick', (ev) => {
-  if (ev.target !== renderer.domElement || state.busy || state.tool === 'bore') return;
+  if (ev.target !== renderer.domElement || state.busy || state.tool === 'bore' || state.tool === 'measure') return;
   const hit = pick(ev);
   if (!hit) return;
   // double-click an object: the view glides to centre on it (same zoom and angle)
