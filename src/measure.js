@@ -2,6 +2,7 @@
 // size, angle / face-to-face distance, circle diameter, wall thickness, and volume / area.
 // Everything is in mm, in world space, and drawn on top of the model.
 import * as THREE from 'three';
+import { matterOf } from './matter.js';
 
 let ctx = null;
 let group = null;          // lines and dots in the scene
@@ -271,7 +272,7 @@ function infoMark(m) {
   const p = box.getCenter(V()); p.z = box.max.z;
   return {
     segments: [], dots: [], labels: [{ p, text: `${cm3.toFixed(2)} cm³` }],
-    rows: [[m.name, ''], ['Volume', `${cm3.toFixed(2)} cm³`], ['Surface', `${(area / 100).toFixed(2)} cm²`], ['Size', `${s.x.toFixed(2)} × ${s.y.toFixed(2)} × ${s.z.toFixed(2)} mm`], ['Weight if solid PLA', `${(cm3 * 1.24).toFixed(1)} g`]],
+    rows: [[m.name, ''], ['Volume', `${cm3.toFixed(2)} cm³`], ['Surface', `${(area / 100).toFixed(2)} cm²`], ['Size', `${s.x.toFixed(2)} × ${s.y.toFixed(2)} × ${s.z.toFixed(2)} mm`], [`Weight if solid ${matterOf(m) ? matterOf(m).name.toLowerCase() : 'PLA'}`, `${(cm3 * (matterOf(m) ? matterOf(m).density : 1.24)).toFixed(1)} g`]],
   };
 }
 

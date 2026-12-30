@@ -10,6 +10,10 @@ import { SHAPES, makeShape, loadFont, makeText, getFont } from './shapes.js';
 import { fontPicker, lastFont } from './fontpicker.js';
 import { writeMsh, readMsh } from './project.js';
 import * as PL from './plates.js';
+import { MATTERS, matterOf, initMatter, dress } from './matter.js';
+import { brush, BRUSHES, initSculpt, sculptDown, sculptMove, sculptUp, sculptHover, hideSculpt, sculptRing } from './sculpt.js';
+import { initLaser, laserDown, laserMove, laserUp, hideLaser, laserFx } from './laser.js';
+import { initPhysics, startPhysics, stopPhysics, physicsRunning, physicsState } from './physics.js';
 import { TOOLS, initMeasure, openMeasure, hideMeasure, measureHover, measureClick, measureFrame, measureGroup, measureKind, gapBetween } from './measure.js';
 import { initBore, openBore, boreHover, boreClick, hideBore, boreGhost, resizeBored, redrill, copyBore } from './bore.js';
 import { initAddPanel, openAdd, openLibrary, openImageOptions } from './addpanel.js';
@@ -553,7 +557,7 @@ function triCount(m) { const g = m.geometry; return (g.index ? g.index.count : g
 const undoStack = [], redoStack = [];
 function snapshot() {
   return {
-    objects: state.objects.map((m) => ({ m, g: m.geometry, p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.clone(), c: m.userData.color, e: m.userData.extruder, n: m.name, v: m.visible, mat: m.material, ap: m.userData.appearance })),
+    objects: state.objects.map((m) => ({ m, g: m.geometry, p: m.position.clone(), q: m.quaternion.clone(), s: m.scale.clone(), c: m.userData.color, e: m.userData.extruder, n: m.name, v: m.visible, mk: m.userData.matter, gr: m.userData.group, mat: m.material, ap: m.userData.appearance })),
     selection: state.selection.slice(),
     plates: state.plates, activePlate: state.activePlate,
   };
@@ -570,7 +574,7 @@ function restore(snap) {
   for (const o of snap.objects) {
     const m = o.m;
     m.geometry = o.g; m.position.copy(o.p); m.quaternion.copy(o.q); m.scale.copy(o.s);
-    m.name = o.n; m.visible = o.v; m.userData.extruder = o.e;
+    m.name = o.n; m.visible = o.v; m.userData.extruder = o.e; m.userData.matter = o.mk; m.userData.group = o.gr;
     // material(s) back as they were (keeps textures / per-part colors), then the plain color
     if (o.mat) { m.material = o.mat; m.userData.appearance = o.ap; m.userData.color = o.c; if (!o.ap && m.material.color) m.material.color.set(o.c); }
     else setColor(m, o.c);
@@ -604,14 +608,45 @@ function updateTitle() {
 function setSelection(list) {
   if (state.toolTargets && !state.toolTargets.every((m) => list.includes(m) && m.visible !== false)) setTool(null);
   for (const m of state.objects) setEmissive(m, 0x000000);
-  state.selection = list.filter((m) => m.visible !== false);
+  // picking one of a group picks them all
+  state.selection = [...new Set(list.flatMap(mates))].filter((m) => m.visible !== false);
   for (const m of state.selection) setEmissive(m, 0x0b3d1c);
   updateGizmo();
   refreshUI();
 }
+const mates = (m) => (m.userData.group ? state.objects.filter((o) => o.userData.group === m.userData.group) : [m]);
+function groupSel() {
+  if (state.selection.length < 2) { toast('Select two or more objects (Ctrl+click), then Group', true); return; }
+  pushUndo();
+  const id = `g${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  for (const m of state.selection) m.userData.group = id;
+  refreshAll(); toast(`Grouped ${state.selection.length} objects`);
+}
+function ungroupSel() {
+  if (!state.selection.some((m) => m.userData.group)) { toast('Nothing grouped is selected', true); return; }
+  pushUndo();
+  for (const m of state.selection) delete m.userData.group;
+  refreshAll(); toast('Ungrouped');
+}
+// what it is made of. In a Bambu project the colour is the filament, so it stays.
+function setMatter(key) {
+  if (!needSel()) return;
+  pushUndo();
+  for (const m of state.selection) {
+    if (key) m.userData.matter = key; else delete m.userData.matter;
+    if (key && !state.bambu) setColor(m, MATTERS[key].color);
+  }
+  refreshAll();
+}
+// a mesh whose triangles were changed by hand: shape settings and textures no longer apply
+function freeForm(m) {
+  if (hasAppearance(m)) { m.material = makeMaterial(m.userData.color); delete m.userData.appearance; }
+  if (state.selection.includes(m)) setEmissive(m, 0x0b3d1c);
+}
+
 function updateGizmo() {
   const sel = state.selection;
-  if (!sel.length || state.tool === 'layflat' || state.tool === 'bore' || state.tool === 'measure') { transform.detach(); selBox.visible = false; requestRender(); return; }
+  if (!sel.length || ownMouse()) { transform.detach(); selBox.visible = false; requestRender(); return; }
   const b = worldBox(sel);
   selBox.box.copy(b); selBox.visible = true;
   const c = new THREE.Vector3(); b.getCenter(c);
@@ -933,7 +968,7 @@ viewport.addEventListener('pointerdown', (ev) => {
 window.addEventListener('pointerup', (ev) => {
   if (ev.button !== 1 || !midDown) return;
   const d = midDown; midDown = null;
-  if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 4 || performance.now() - d.t > 600 || state.busy || state.tool === 'layflat' || state.tool === 'bore' || state.tool === 'measure') return;
+  if (Math.hypot(ev.clientX - d.x, ev.clientY - d.y) > 4 || performance.now() - d.t > 600 || state.busy || ownMouse()) return;
   const hit = pick(ev); if (!hit) return;
   const group = state.selection.includes(hit.object) ? state.selection.slice() : [hit.object];
   if (group !== state.selection) setSelection(group);
@@ -945,13 +980,23 @@ function centerOnPlate(meshes) {
   applyDelta(new THREE.Matrix4().makeTranslation(-c.x, -c.y, 0), meshes, 'translate');
 }
 
+const ownMouse = () => ['layflat', 'bore', 'measure', 'sculpt', 'laser'].includes(state.tool);
 let down = null;
 viewport.addEventListener('pointerdown', (ev) => {
-  if (ev.target !== renderer.domElement || state.busy) return;
+  if (ev.target !== renderer.domElement || state.busy || physicsRunning()) return;
   if (ev.button !== 0) return;
   if (transform.dragging || transform.axis) { controls.enabled = false; down = { x: ev.clientX, y: ev.clientY, gizmo: true }; return; } // gizmo has it
   const hit = pick(ev);
   down = { x: ev.clientX, y: ev.clientY, hit, moved: false };
+  if (state.tool === 'sculpt' || state.tool === 'laser') {
+    // on an object the tool works; beside it, dragging orbits
+    down = { x: ev.clientX, y: ev.clientY, moved: false, gizmo: true };
+    if (!hit) return;
+    controls.enabled = false;
+    renderer.domElement.setPointerCapture(ev.pointerId);
+    if (state.tool === 'laser') { down.laser = true; laserDown(ev); } else down.sculpt = sculptDown(ev, hit);
+    return;
+  }
   if (state.tool === 'measure') { down = { x: ev.clientX, y: ev.clientY, moved: false, gizmo: true, measure: true }; return; } // drag still orbits
   if (state.tool === 'bore') { down = { x: ev.clientX, y: ev.clientY, moved: false, gizmo: true, bore: hit }; return; } // drag still orbits
   if (state.tool === 'layflat') {
@@ -962,7 +1007,7 @@ viewport.addEventListener('pointerdown', (ev) => {
   if (hit) {
     const m = hit.object;
     if (ev.ctrlKey || ev.metaKey || ev.shiftKey) {
-      if (state.selection.includes(m)) setSelection(state.selection.filter((x) => x !== m));
+      if (state.selection.includes(m)) { const gone = mates(m); setSelection(state.selection.filter((x) => !gone.includes(x))); }
       else setSelection([...state.selection, m]);
       controls.enabled = false;
       down = null;
@@ -980,6 +1025,8 @@ viewport.addEventListener('pointerdown', (ev) => {
 viewport.addEventListener('pointermove', (ev) => {
   if (state.tool === 'bore' && ev.target === renderer.domElement && !ev.buttons && !state.busy) boreHover(pick(ev));
   if (state.tool === 'measure' && ev.target === renderer.domElement && !ev.buttons && !state.busy) measureHover(ev);
+  if (state.tool === 'sculpt') { if (down && down.sculpt) sculptMove(ev); else if (!ev.buttons && ev.target === renderer.domElement) sculptHover(pick(ev)); }
+  if (state.tool === 'laser' && (down ? down.laser : !ev.buttons && ev.target === renderer.domElement)) laserMove(ev);
   if (!down) return;
   if (Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 3) down.moved = true;
   const d = down.drag;
@@ -998,6 +1045,8 @@ viewport.addEventListener('pointermove', (ev) => {
 window.addEventListener('pointerup', (ev) => {
   hideSnapGuide();
   if (!down) { controls.enabled = true; return; }
+  if (down.sculpt) sculptUp();
+  if (down.laser) laserUp();
   if (!down.gizmo && !down.moved && !down.hit && ev.target === renderer.domElement && state.tool !== 'layflat') setSelection([]);
   if (down.drag && down.drag.undoPushed) refreshAll();
   if (down.bore && !down.moved && state.tool === 'bore') boreClick(down.bore);
@@ -1062,12 +1111,16 @@ function duplicate() {
   if (!needSel()) return;
   pushUndo();
   const b = worldBox(state.selection); const size = new THREE.Vector3(); b.getSize(size);
+  const regroup = new Map();
   const clones = state.selection.map((m) => {
     // textured / multi-color objects keep their look (materials cloned, textures shared)
     const c = new THREE.Mesh(m.geometry, hasAppearance(m) ? materialsOf(m).map((x) => x.clone()) : makeMaterial(m.userData.color));
     if (hasAppearance(m)) c.userData.appearance = m.userData.appearance;
     c.position.copy(m.position); c.quaternion.copy(m.quaternion); c.scale.copy(m.scale);
     c.position.x += size.x + 5;
+    c.userData.matter = m.userData.matter;
+    // the copies of a group form their own group
+    if (m.userData.group) c.userData.group = regroup.get(m.userData.group) || regroup.set(m.userData.group, `${m.userData.group}.${nextId}`).get(m.userData.group);
     c.userData.id = nextId++; c.userData.color = m.userData.color; c.userData.extruder = m.userData.extruder; c.name = m.name + ' copy';
     for (const k of inlaysOf(m)) c.add(k.clone()); // bottom inlays come along
     c.updateMatrixWorld(true);
@@ -1415,11 +1468,13 @@ function setTool(t) {
   state.tool = t;
   if (t !== 'bore') hideBore();
   if (t !== 'measure') hideMeasure();
+  if (t !== 'sculpt') hideSculpt();
+  if (t !== 'laser') hideLaser();
   // panels that configure particular objects close by themselves when those are deselected
   state.toolTargets = ['shape', 'split', 'simplify', 'inlay'].includes(t) ? state.selection.slice() : null;
   splitPlane.visible = splitArrow.visible = false;
-  panel.classList.toggle('hidden', !t || t === 'layflat');
-  renderer.domElement.style.cursor = t === 'layflat' || t === 'bore' || t === 'measure' ? 'crosshair' : '';
+  panel.classList.toggle('hidden', !t || t === 'layflat' || t === 'sculpt' || t === 'laser');
+  renderer.domElement.style.cursor = ownMouse() ? 'crosshair' : '';
   if (t === 'layflat') toast('Click the face that should sit on the plate (Esc to cancel)');
   updateGizmo();
   buildRibbon();
@@ -2016,7 +2071,21 @@ async function launchInBambu(path) {
   else toast(r.error || 'Could not start Bambu Studio', true);
 }
 
+// without Bambu Studio on the computer, the button at the top is a Save button instead
+let noBambu = false;
+const bambuButton = $('#bambuBtn').innerHTML;
+async function syncBambuButton() {
+  noBambu = !(await api.bambuPath());
+  const b = $('#bambuBtn');
+  b.innerHTML = noBambu ? document.querySelector('#menu [data-cmd="save"] svg').outerHTML + '<span>Save</span>' : bambuButton;
+  b.title = noBambu ? 'Save (Ctrl+S)' : 'Copy to <name>_bambu.3mf and open it in Bambu Studio (Ctrl+P)';
+  document.querySelector('#menu [data-cmd="bambu"]').classList.toggle('hidden', noBambu);
+}
+// installed while Meshwerk was open: notice when you come back to it
+window.addEventListener('focus', () => { if (noBambu) syncBambuButton(); });
+
 async function openInBambu() {
+  if (noBambu) { await save(); return; }
   if (!state.objects.length) { toast('Add something to the scene first', true); return; }
   // a Bambu project already carries its print settings: open the file itself, not a copy
   if (state.bambu && state.docPath && extOf(state.docPath) === '3mf') {
@@ -2059,6 +2128,7 @@ function setLineage(geometry, from, step, changed = false) {
 // a new mesh made out of an existing one (merge, split) keeps its object settings
 function inherit(mesh, source) {
   mesh.userData.extruder = source.userData.extruder;
+  mesh.userData.matter = source.userData.matter;
   source.updateMatrixWorld(true); mesh.updateMatrixWorld(true);
   const toLocal = mesh.matrixWorld.clone().invert().multiply(source.matrixWorld);
   setLineage(mesh.geometry, source.geometry.userData.bbl, toLocal, true);
@@ -2181,15 +2251,15 @@ async function makeThumbnail() {
     cam.near = Math.max(0.5, dist / 2000); cam.far = dist + r * 4; cam.updateProjectionMatrix(); // huge models (e.g. a 349 m city area)
     cam.lookAt(c);
     const light = keyLight.clone(); cam.add(light); scene.add(cam);
-    const vis = [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible, boreGhost().visible, measureGroup().visible];
-    plateGroup.visible = selBox.visible = gizmo.visible = splitPlane.visible = splitArrow.visible = boreGhost().visible = measureGroup().visible = false;
+    const vis = [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible, boreGhost().visible, measureGroup().visible, sculptRing().visible, laserFx().visible];
+    plateGroup.visible = selBox.visible = gizmo.visible = splitPlane.visible = splitArrow.visible = boreGhost().visible = measureGroup().visible = sculptRing().visible = laserFx().visible = false;
     for (const m of state.selection) setEmissive(m, 0);
     renderer.setRenderTarget(rt); renderer.setClearColor(0x000000, 0); renderer.clear();
     renderer.render(scene, cam);
     const px = new Uint8Array(size * size * 4);
     renderer.readRenderTargetPixels(rt, 0, 0, size, size, px);
     renderer.setRenderTarget(null);
-    [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible, boreGhost().visible, measureGroup().visible] = vis;
+    [plateGroup.visible, selBox.visible, gizmo.visible, splitPlane.visible, splitArrow.visible, boreGhost().visible, measureGroup().visible, sculptRing().visible, laserFx().visible] = vis;
     for (const m of state.selection) setEmissive(m, 0x0b3d1c);
     scene.remove(cam); rt.dispose();
     const canvas = new OffscreenCanvas(size, size);
@@ -2260,6 +2330,9 @@ const TABS = {
     btn(ICONS.inlay, 'Bottom inlay', openInlay, state.tool === 'inlay', state.selection.length !== 1),
   ],
   object: () => [
+    btn(ICONS.group, 'Group', groupSel, false, state.selection.length < 2),
+    btn(ICONS.ungroup, 'Ungroup', ungroupSel, false, !state.selection.some((m) => m.userData.group)),
+    sep(),
     btn(ICONS.duplicate, 'Duplicate', duplicate, false, !state.selection.length),
     btn(ICONS.delete, 'Delete', deleteSel, false, !state.selection.length),
     btn(ICONS.selectAll, 'Select all', () => setSelection(state.objects.filter((m) => m.visible))),
@@ -2289,6 +2362,7 @@ const TABS = {
     btn(ICONS.rotate, 'Rotate X 90°', () => rotate90('x'), false, !state.selection.length),
     btn(ICONS.rotate, 'Rotate Y 90°', () => rotate90('y'), false, !state.selection.length),
     btn(ICONS.rotate, 'Rotate Z 90°', () => rotate90('z'), false, !state.selection.length),
+    egg(),
     sep(),
     field('Snap (mm)', `<select id="snapSel">${[0, 0.5, 1, 2, 5, 10].map((v) => `<option value="${v}" ${state.snap === v ? 'selected' : ''}>${v || 'Off'}</option>`).join('')}</select>`, (el) => {
       el.querySelector('select').onchange = (e) => { state.snap = +e.target.value; saveSettings(); };
@@ -2315,6 +2389,7 @@ const TABS = {
       }
       const wrap = (label, el) => { const f = field(label, ''); f.appendChild(el); return f; };
       return [
+        matterField(), sep(),
         wrap('Filament (what prints)', sw), sep(),
         wrap('Any color (view only)', free),
         field('Custom color', `<input type="color" value="${cur || '#16a34a'}">`, (el) => {
@@ -2328,6 +2403,7 @@ const TABS = {
       b.onclick = () => paint(c); sw.appendChild(b);
     }
     return [
+      matterField(), sep(),
       sw, sep(),
       field('Custom color', `<input type="color" value="${cur || '#16a34a'}">`, (el) => {
         el.querySelector('input').onchange = (e) => paint(e.target.value);
@@ -2335,6 +2411,21 @@ const TABS = {
       field('', `<div class="note" style="max-width:220px">Colors are saved in the 3MF and show up in Bambu Studio as object colors.</div>`),
     ];
   },
+  sculpt: () => [
+    ...Object.entries(BRUSHES).map(([k, name]) => btn(ICONS[`sc_${k}`], name, () => { brush.kind = k; setTool('sculpt'); }, state.tool === 'sculpt' && brush.kind === k, !state.objects.length)),
+    sep(),
+    field('Brush size (mm)', `<input type="range" min="1" max="60" step="0.5" value="${brush.radius}"><output>${brush.radius}</output>`, (el) => {
+      el.querySelector('input').oninput = (e) => { brush.radius = +e.target.value; el.querySelector('output').textContent = brush.radius; };
+    }),
+    field('Strength', `<input type="range" min="0.1" max="1" step="0.05" value="${brush.strength}">`, (el) => {
+      el.querySelector('input').oninput = (e) => { brush.strength = +e.target.value; };
+    }),
+    field('Options', `<label class="rb-check" title="Do the same on the other side of the object (left / right)"><input type="checkbox" ${brush.mirror ? 'checked' : ''}> Mirror X</label>`, (el) => {
+      el.querySelector('input').onchange = (e) => { brush.mirror = e.target.checked; };
+    }),
+    ...(state.tool === 'sculpt' ? [btn(ICONS.check, 'Done', () => setTool(null))] : []),
+    field('', `<div class="note" style="max-width:190px">Drag on an object to sculpt, beside it to turn the view. Ctrl reverses Pull and Push.</div>`),
+  ],
   measure: () => Object.entries(TOOLS).map(([k, t]) => btn(ICONS[t.icon], t.name, () => openMeasure(k), state.tool === 'measure' && measureKind() === k, !state.objects.length)),
   view: () => [
     btn(ICONS.home, 'Home', homeView),
@@ -2392,6 +2483,18 @@ const TABS = {
   ],
 };
 let currentTab = 'insert';
+function matterField() {
+  const cur = (state.selection[0] && state.selection[0].userData.matter) || '';
+  return field('Material', `<select ${state.selection.length ? '' : 'disabled'}><option value="">Not set</option>${Object.entries(MATTERS).map(([k, t]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${t.name}</option>`).join('')}</select>`, (el) => {
+    el.querySelector('select').onchange = (e) => setMatter(e.target.value);
+  });
+}
+function egg() {
+  const b = document.createElement('button');
+  b.id = 'egg'; b.innerHTML = ICONS.pointer; b.className = state.tool === 'laser' ? 'on' : '';
+  b.onclick = () => { if (state.tool === 'laser') setTool(null); else if (state.objects.length) setTool('laser'); };
+  return b;
+}
 function btn(icon, label, fn, on = false, disabled = false) {
   const b = document.createElement('button');
   b.className = 'rb' + (on ? ' on' : ''); b.innerHTML = icon + `<span>${label}</span>`; b.disabled = disabled;
@@ -2410,13 +2513,15 @@ let uiMode = 'edit', lastEditTab = 'insert';
 document.body.classList.add('mode-edit');
 function setUiMode(mode) {
   uiMode = mode;
-  for (const m of ['edit', 'slice', 'print', 'help']) document.body.classList.toggle('mode-' + m, m === mode);
+  for (const m of ['edit', 'slice', 'print', 'physics', 'help']) document.body.classList.toggle('mode-' + m, m === mode);
+  if (mode !== 'physics') stopPhysics();
   document.querySelectorAll('#tabs button').forEach((x) => x.classList.toggle('active', x.dataset.mode === mode));
-  currentTab = { edit: lastEditTab, slice: 'slice', print: 'printer', help: 'help' }[mode];
+  currentTab = { edit: lastEditTab, slice: 'slice', print: 'printer', help: 'help', physics: 'view' }[mode];
   if (mode !== 'edit' && state.tool) setTool(null);
   buildRibbon();
   window.dispatchEvent(new CustomEvent('meshwerk-mode', { detail: mode }));
   resize();
+  if (mode === 'physics') startPhysics();
 }
 document.querySelectorAll('#tabs button').forEach((b) => b.onclick = () => setUiMode(b.dataset.mode));
 document.querySelectorAll('#subtabs button').forEach((b) => b.onclick = () => {
@@ -2590,6 +2695,8 @@ function refreshUI() {
 }
 function refreshAll() {
   if (state.selection.length) { selBox.box.copy(worldBox(state.selection)); }
+  for (const m of state.objects) dress(m);
+  requestRender();
   refreshUI();
   renderPlateBar();
 }
@@ -2685,6 +2792,7 @@ $('#redoBtn').onclick = redo;
 
 async function locateBambu() {
   const p = await api.locateBambu();
+  await syncBambuButton();
   toast(p ? `Bambu Studio: ${p}` : 'Bambu Studio not set', !p);
 }
 
@@ -2757,6 +2865,7 @@ window.addEventListener('keydown', (e) => {
   if (state.busy) return;
   switch (k) {
     case 'delete': case 'backspace': deleteSel(); break;
+    case 'g': if (e.ctrlKey || e.metaKey) { e.preventDefault(); (e.shiftKey ? ungroupSel : groupSel)(); } break;
     case 'escape': if (state.tool) setTool(null); else if (!menu.classList.contains('hidden')) menu.classList.add('hidden'); else setSelection([]); break;
     case 'w': setMode('translate'); break;
     case 'e': setMode('rotate'); break;
@@ -2800,10 +2909,11 @@ function saveSettings() {
 }
 
 api.onOpenPath(async (p) => {
+  if (physicsRunning()) setUiMode('edit');
   if (!(await confirmDiscard())) return;
   openLoaded(await api.readFile(p));
 });
-api.onSaveAndClose(async () => { if (await save()) api.closeNow(); });
+api.onSaveAndClose(async () => { if (physicsRunning()) setUiMode('edit'); if (await save()) api.closeNow(); });
 api.onUpdateProgress((label, p) => {
   if (label === null) { $('#busy').classList.add('hidden'); return; }
   $('#busy').classList.remove('hidden');
@@ -2888,7 +2998,8 @@ function renderPlateBar() {
   const del = bar.querySelector('#plateDel'); if (del) del.onclick = removePlate;
 }
 
-window.__forge = { addPlate, removePlate, moveToPlate, goToPlate, plateOf, state, openShapeSettings, openLoaded, save, buildBambu, paintFilament, undo, insertShape, boolean, doSplit, doSimplify, doRepair, mirror, duplicate, setSelection, arrange, build3mf, openSplit, openText, makeText, loadFont, api, setBusy, busy, job, THREE };
+syncBambuButton();
+window.__forge = { syncBambuButton, addPlate, removePlate, moveToPlate, goToPlate, plateOf, state, openShapeSettings, openLoaded, save, buildBambu, paintFilament, undo, insertShape, boolean, doSplit, doSimplify, doRepair, mirror, duplicate, setSelection, arrange, build3mf, openSplit, openText, makeText, loadFont, api, setBusy, busy, job, THREE };
 
 // Insert › Add window, icon/SVG tracing and the shape library (src/addpanel.js)
 initAddPanel({
@@ -2897,6 +3008,88 @@ initAddPanel({
   addGeometry: (g, name) => { pushUndo(); addObjects([createObject(g, { name })]); },
 });
 Object.assign(window.__forge, { openAdd, openLibrary, openImageOptions, liftBy, centerOnPlate, extrudeDown, cam: () => camera, controls });
+
+// materials, sculpting, the extra, and the physics sim
+initMatter(renderer);
+const rayFrom = (ev) => {
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  return raycaster.ray.clone();
+};
+const changed = () => { refreshAll(); };
+initSculpt({ scene, requestRender, toast, pushUndo, worldBox, inlaysOf, freeForm, rayFrom, dress, cam: () => camera, done: changed });
+initLaser({ scene, state, requestRender, toast, pushUndo, pick, rayFrom, inlaysOf, localItem, itemTransfers, job, geometryFromArrays, flipWinding, freeForm, removeObjects, cam: () => camera, done: changed });
+let physCam = null;
+initPhysics({
+  state, scene, worldBox, viewport, canvas: renderer.domElement, skin: () => api.skin(),
+  clone: (m) => {
+    const c = new THREE.Mesh(m.geometry, hasAppearance(m) ? materialsOf(m).map((x) => x.clone()) : makeMaterial(m.userData.color));
+    c.userData = { ...m.userData, id: nextId++ }; delete c.userData.group;
+    c.name = m.name; c.scale.copy(m.scale);
+    for (const k of inlaysOf(m)) c.add(k.clone());
+    dress(c);
+    return c;
+  },
+  newBlock: (size) => {
+    const g = new THREE.BoxGeometry(size, size, size).toNonIndexed(); g.computeBoundsTree();
+    const c = createObject(g, { name: 'Block', color: '#b07a45' });
+    c.userData.matter = 'wood'; c.userData.isBlock = true; dress(c);
+    return c;
+  },
+  enter: (cam) => {
+    const view = { camera, target: controls.target.clone(), position: persp.position.clone(), selection: state.selection.slice() };
+    setSelection([]);
+    camera = physCam = cam; controls.enabled = false;
+    resize();
+    return () => {
+      camera = view.camera; controls.enabled = true; controls.target.copy(view.target); persp.position.copy(view.position); controls.update();
+      physCam = null;
+      setSelection(view.selection.filter((m) => state.objects.includes(m)));
+      resize();
+    };
+  },
+  // the overhead view is the editor's own camera and mouse controls
+  overhead: (on, at, height) => {
+    if (on) {
+      camera = persp; controls.enabled = true;
+      controls.target.copy(at);
+      persp.position.set(at.x, at.y - height * 3, at.z + height * 4.5);
+      controls.update();
+    } else { camera = physCam; controls.enabled = false; }
+    requestRender();
+  },
+  follow: (step) => { if (step.lengthSq() > 1e-8) { persp.position.add(step); controls.target.add(step); controls.update(); } },
+  heading: () => Math.atan2(controls.target.y - persp.position.y, controls.target.x - persp.position.x),
+  rayFrom,
+  savedView: async () => (await api.getSettings()).physView,
+  saveView: (v) => api.setSettings({ physView: v }),
+  shapes: () => Object.entries(SHAPES).map(([kind, t]) => ({ kind, name: t.label, pair: !!t.pair })),
+  newShape: (kind) => {
+    if (!SHAPES[kind].pair) return [createObject(makeShape(kind), { name: SHAPES[kind].label })];
+    const link = newLink();
+    const [box, lid] = ['box', 'lid'].map((part) => createObject(makeShape(kind, { part, link }), { name: part === 'box' ? 'Box' : 'Lid' }));
+    lid.position.z = worldBox([box]).max.z + worldBox([lid]).getSize(new THREE.Vector3()).z / 2 + 0.2;
+    lid.updateMatrixWorld(true);
+    return [box, lid];
+  },
+  frame: (cam) => {
+    if (!cam) { requestRender(); return; }
+    const a = viewport.clientWidth / viewport.clientHeight;
+    if (Math.abs(cam.aspect - a) > 1e-3) { cam.aspect = a; cam.updateProjectionMatrix(); }
+    controls.target.set(cam.position.x, cam.position.y, 0); // the floor grid follows you
+    requestRender();
+  },
+  leave: (keep) => { stopPhysics(keep); setUiMode('edit'); },
+  keep: (after, added, removed) => {
+    pushUndo();
+    if (removed.length) removeObjects(removed);
+    if (added.length) addObjects(added, { place: false });
+    for (const o of after) { o.m.position.copy(o.p); o.m.quaternion.copy(o.q); o.m.updateMatrixWorld(true); }
+    refreshAll(); updateGizmo();
+  },
+});
+Object.assign(window.__forge, { setUiMode, groupSel, ungroupSel, setMatter, brush, physicsState, setTool });
 
 // Edit › Measure (src/measure.js)
 initMeasure({ state, scene, viewport, panel, setTool: (t) => setTool(t), toast, pick, worldBox, requestRender, cam: () => camera, refreshRibbon: () => buildRibbon() });
@@ -2924,7 +3117,7 @@ initShapeParams({ state, panel, setTool, toast, pushUndo, worldBox, prepGeometry
 $('#shapeBtn').onclick = openShapeSettings;
 // double-click a shape to open its settings
 viewport.addEventListener('dblclick', (ev) => {
-  if (ev.target !== renderer.domElement || state.busy || state.tool === 'bore' || state.tool === 'measure') return;
+  if (ev.target !== renderer.domElement || state.busy || ownMouse() || physicsRunning()) return;
   const hit = pick(ev);
   if (!hit) return;
   // double-click an object: the view glides to centre on it (same zoom and angle)

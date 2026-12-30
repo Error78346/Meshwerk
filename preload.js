@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('forge', {
   openInBambu: (p) => ipcRenderer.invoke('bambu:open', p),
   locateBambu: () => ipcRenderer.invoke('bambu:locate'),
   bambuPath: () => ipcRenderer.invoke('bambu:path'),
+  skin: () => ipcRenderer.invoke('skin:get'),
   loadFont: (file) => ipcRenderer.invoke('font:load', file || null),
   listFonts: () => ipcRenderer.invoke('fonts:list'),
   defaultFontName: () => ipcRenderer.invoke('fonts:default-name'),

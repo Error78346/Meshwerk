@@ -265,6 +265,43 @@ ipcMain.handle('dialog:save', async (e, { defaultName, ext }) => {
   return r.filePath;
 });
 
+// ---------- your Minecraft skin, for the Physics walk ----------
+// Only the skin picture is taken, and it never leaves this computer. Prism keeps it in the same file as
+// its sign-ins: that file is read for the skin field alone, and nothing else is kept or passed on.
+function findSkin() {
+  const home = app.getPath('home');
+  const test = process.env.MESHWERK_TEST && process.env.MESHWERK_SKIN_HOME;
+  const data = test || app.getPath('appData');
+  const mc = test ? path.join(data, '.minecraft') : process.platform === 'darwin' ? path.join(data, 'minecraft') : process.platform === 'win32' ? path.join(data, '.minecraft') : path.join(home, '.minecraft');
+  const prism = test || process.platform !== 'linux' ? path.join(data, 'PrismLauncher') : path.join(home, '.local', 'share', 'PrismLauncher');
+  const found = [];
+  const png = (buf) => buf.length > 24 && buf.length < 200000 && buf.readUInt32BE(0) === 0x89504e47 && buf.readUInt32BE(16) === 64 && [32, 64].includes(buf.readUInt32BE(20));
+  const add = (buf, slim, from, time) => { if (png(buf)) found.push({ data: buf.toString('base64'), slim: !!slim, from, time }); };
+  const attempt = (fn) => { try { fn(); } catch {} };
+  attempt(() => {
+    const file = path.join(prism, 'accounts.json');
+    const accounts = JSON.parse(fs.readFileSync(file, 'utf8')).accounts || [];
+    const skin = (accounts.find((a) => a.active) || accounts[0]).profile.skin;
+    add(Buffer.from(skin.data, 'base64'), /slim/i.test(skin.variant || ''), 'Prism Launcher', fs.statSync(file).mtimeMs);
+  });
+  attempt(() => {
+    const json = JSON.parse(fs.readFileSync(path.join(mc, 'launcher_skins.json'), 'utf8'));
+    const list = Object.values(json.customSkins || json).filter((e) => e && typeof e.skinImage === 'string');
+    const when = (e) => Date.parse(e.updated || e.created || 0) || 0;
+    const e = list.sort((a, b) => when(b) - when(a))[0];
+    add(Buffer.from(e.skinImage.replace(/^data:image\/png;base64,/, ''), 'base64'), e.slim, 'Minecraft Launcher', when(e));
+  });
+  // skins the game has downloaded, if neither launcher had one saved
+  if (!found.length) attempt(() => {
+    const dir = path.join(mc, 'assets', 'skins');
+    const files = fs.readdirSync(dir, { recursive: true }).map((f) => path.join(dir, String(f))).filter((f) => fs.statSync(f).isFile())
+      .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs).slice(0, 20);
+    for (const f of files) { const buf = fs.readFileSync(f); if (png(buf) && buf.readUInt32BE(20) === 64) { add(buf, false, 'Minecraft', 0); break; } }
+  });
+  return found.sort((a, b) => b.time - a.time)[0] || null;
+}
+ipcMain.handle('skin:get', () => findSkin());
+
 // lets the renderer notice that something else (Bambu Studio) saved over the open file
 ipcMain.handle('file:stamp', (_e, p) => {
   try { const s = fs.statSync(p); return `${s.mtimeMs}:${s.size}`; } catch { return null; }
@@ -375,6 +412,7 @@ function onPath(cmd) {
 }
 
 function findBambu() {
+  if (process.env.MESHWERK_TEST && process.env.MESHWERK_NO_BAMBU) return null; // tests: a PC without it
   if (settings.bambuPath && fs.existsSync(settings.bambuPath)) return settings.bambuPath;
   const home = app.getPath('home');
   let cands = [];

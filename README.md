@@ -26,6 +26,11 @@ macOS (`Meshwerk-x.y.z-mac-arm64.dmg` for Apple Silicon, `Meshwerk-x.y.z-mac-x64
 - Move, rotate, scale with gizmo or exact sizes in mm; drag objects on the plate
 - Merge, subtract, intersect, split, simplify, repair, mirror, lay on face, arrange
 - Per-object colors (saved into the 3MF)
+- **Sculpt** tab: pull, push, grab, smooth, inflate, flatten and pinch, with mirroring
+- Materials (steel, wood, glass, rubber and more) that change how objects look, weigh and behave
+- Group / Ungroup (Ctrl+G, Ctrl+Shift+G)
+- **Physics** tab: walk around your design, push, mine, place, pick up and throw things (E inventory, F5 view). Grouped or merged objects stay together. If the official Minecraft Launcher or Prism Launcher is installed, your character wears your skin: only the skin picture is read, on your PC, and nothing is sent anywhere. Not affiliated with Mojang or Microsoft
+- Without Bambu Studio installed, the top button is a Save button
 - **Open in Bambu Studio** (Ctrl+P): writes `<name>_bambu.3mf` next to your file and opens it in Bambu Studio
 - As many windows as you like (Ctrl+Shift+N, or just launch it again) - they share one process, so new windows open instantly
 - Infinite build floor with your printer's bed outlined; middle-drag orbits at any time, right-drag pans

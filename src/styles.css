@@ -379,3 +379,30 @@ body.mode-print #side { display: none; }
 .m-title { font-weight: 600; margin-bottom: 3px; overflow-wrap: anywhere; }
 .m-row { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; line-height: 1.6; }
 .m-row span { color: var(--muted); }
+
+#egg { align-self: flex-end; margin: 0 4px 2px auto; width: 18px; height: 18px; padding: 2px; border-radius: 3px; color: #fff; opacity: 0.16; }
+#egg svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+#egg:hover { opacity: 0.6; }
+#egg.on { opacity: 1; color: #ff4d4d; }
+body.mode-physics #subtabs, body.mode-physics #ribbon, body.mode-physics #side, body.mode-physics #objbar, body.mode-physics #viewctl,
+body.mode-physics #toolpanel, body.mode-physics #stats, body.mode-physics #hint, body.mode-physics #mlabels,
+body.mode-physics #menuBtn, body.mode-physics #undoBtn, body.mode-physics #redoBtn, body.mode-physics #bambuBtn { display: none !important; }
+#physhud { position: absolute; inset: 0; pointer-events: none; }
+#physhud .cross { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px #000a; }
+#physhud .phbar { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); pointer-events: auto; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; padding: 8px 12px; font-size: 12px; max-width: calc(100% - 24px); }
+#physhud label { display: flex; align-items: center; gap: 6px; }
+body.mode-physics #main { top: 40px; }
+#physhud .dig { position: absolute; left: 50%; top: calc(50% + 12px); transform: translateX(-50%); height: 4px; width: 0; background: #22c55e; border-radius: 2px; }
+#phBar { position: absolute; left: 50%; bottom: 100px; transform: translateX(-50%); display: flex; gap: 4px; }
+#phBar .slot { width: 62px; height: 56px; background: rgba(30,30,30,0.85); border: 2px solid #555; border-radius: 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; position: relative; font-size: 10px; }
+#phBar .slot.on { border-color: #22c55e; }
+#phBar .slot i { width: 22px; height: 22px; border-radius: 4px; }
+#phBar .slot span { max-width: 56px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#phBar .slot b { position: absolute; right: 4px; top: 2px; }
+#physhud.over .cross, #physhud.over .dig { display: none; }
+#phInv { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); pointer-events: auto; width: min(620px, calc(100% - 40px)); max-height: 70%; overflow-y: auto; padding: 14px 16px; }
+#phInv h3 { margin: 4px 0 8px; font-size: 14px; display: flex; justify-content: space-between; }
+#phInv h3 span { font-size: 11px; font-weight: 400; color: var(--muted); }
+#phInv .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 6px; margin-bottom: 10px; }
+#phInv .grid button { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 60px; justify-content: center; }
+#phInv i { width: 18px; height: 18px; border-radius: 4px; }

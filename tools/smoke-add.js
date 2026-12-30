@@ -31,7 +31,7 @@ app.on('browser-window-created', (_e, win) => {
       log('library: ' + await js(`(async () => {
         const F = window.__forge; const before = F.state.objects.length; const names = [];
         F.openLibrary();
-        const ids = [...document.querySelectorAll('.lib')].map((b) => b.dataset.id);
+        const ids = [...document.querySelectorAll('.lib[data-id]')].map((b) => b.dataset.id);
         for (const id of ids) { F.openLibrary(); document.querySelector('.lib[data-id="' + id + '"]').click(); const o = F.state.objects.at(-1); names.push(o.name + ':' + Math.round(o.geometry.index ? o.geometry.index.count / 3 : o.geometry.attributes.position.count / 3)); }
         return (F.state.objects.length - before) + ' added: ' + names.join(', ');
       })()`));

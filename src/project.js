@@ -38,6 +38,7 @@ export async function writeMsh({ objects, plates = 1, inlaysOf, camera, target, 
     if (g.index) out.index = array(g.index.array);
     const u = g.userData || {};
     if (u.params) out.params = u.params;
+    if (u.sculpt) out.sculpt = true;
     if (u.bbl) out.bbl = { item: u.bbl.item, changed: u.bbl.changed, A: u.bbl.A.toArray() };
     const bore = boreRecord(g);
     if (bore) out.bore = { base: geometry(bore.base), pending: !!bore.pending, holes: bore.holes.map((h) => ({ ...h, p: h.p.toArray(), n: h.n.toArray() })) };
@@ -60,7 +61,7 @@ export async function writeMsh({ objects, plates = 1, inlaysOf, camera, target, 
   const out = [];
   for (const m of objects) {
     m.updateMatrix();
-    const o = { ...placed(m), visible: m.visible, color: m.userData.color, extruder: m.userData.extruder };
+    const o = { ...placed(m), visible: m.visible, color: m.userData.color, extruder: m.userData.extruder, matter: m.userData.matter, group: m.userData.group };
     if (m.userData.appearance) {
       o.appearance = [];
       for (const a of m.userData.appearance.materials) o.appearance.push({ color: a.color, vertexColors: !!a.vertexColors, texture: await texture(a.texture) });
@@ -100,6 +101,7 @@ export async function readMsh(data, { makeMaterial, nextId }) {
     for (const gr of s.groups) g.addGroup(gr.start, gr.count, gr.materialIndex);
     g.computeBoundingBox(); g.computeBoundingSphere(); g.computeBoundsTree();
     if (s.params) g.userData.params = s.params;
+    if (s.sculpt) g.userData.sculpt = true;
     if (s.bbl) g.userData.bbl = { item: s.bbl.item, changed: s.bbl.changed, A: new THREE.Matrix4().fromArray(s.bbl.A) };
     if (s.bore) {
       setBoreRecord(g, {
@@ -138,6 +140,8 @@ export async function readMsh(data, { makeMaterial, nextId }) {
     m.userData.id = nextId();
     m.userData.color = o.color;
     m.userData.extruder = o.extruder;
+    if (o.matter) m.userData.matter = o.matter;
+    if (o.group) m.userData.group = o.group;
     if (o.appearance) m.userData.appearance = { materials: o.appearance.map((a) => ({ color: a.color, vertexColors: a.vertexColors, texture: tex(a.texture) })) };
     m.visible = o.visible;
     for (const p of o.inlays) {
