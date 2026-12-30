@@ -3109,8 +3109,42 @@ const rayFrom = (ev) => {
 };
 const changed = () => { refreshAll(); };
 initSculpt({ scene, requestRender, toast, pushUndo, worldBox, inlaysOf, freeForm, rayFrom, dress, cam: () => camera, done: changed });
-initLaser({ scene, state, requestRender, toast, pushUndo, pick, rayFrom, inlaysOf, localItem, itemTransfers, job, geometryFromArrays, flipWinding, freeForm, removeObjects, cam: () => camera, done: changed,
+initLaser({ scene, state, requestRender, toast, pushUndo, pick, rayFrom, inlaysOf, localItem, itemTransfers, job, geometryFromArrays, flipWinding, freeForm, removeObjects, cam: () => camera, done: changed, separate,
   saved: async () => (await api.getSettings()).laser, save: (laser) => api.setSettings({ laser }) });
+// splits an object into its unconnected bodies; the biggest stays the object it was
+async function separate(mesh) {
+  if (!state.objects.includes(mesh)) return;
+  const item = localItem(mesh);
+  const parts = await job('pieces', { item }, itemTransfers([item]));
+  if (parts.length < 2 || !state.objects.includes(mesh)) return;
+  mesh.updateMatrixWorld(true);
+  const was = mesh.matrixWorld.clone(), spots = mesh.userData.scorch;
+  const extras = [];
+  parts.forEach((r, i) => {
+    const g = geometryFromArrays(r);
+    const centre = g.userData.center; delete g.userData.center;
+    g.userData = {};
+    const at = centre.clone().applyMatrix4(was);
+    // scorch marks are in the object's own frame, which has just moved to this piece's centre
+    const marks = spots && spots.map((s) => [s[0] - centre.x, s[1] - centre.y, s[2] - centre.z, ...s.slice(3)]);
+    let m = mesh;
+    if (i) {
+      m = new THREE.Mesh(g, makeMaterial(mesh.userData.color));
+      m.userData = { ...mesh.userData, id: nextId++ };
+      delete m.userData.group;
+      m.name = `${mesh.name} ${i + 1}`;
+      m.quaternion.copy(mesh.quaternion); m.scale.copy(mesh.scale);
+      extras.push(m);
+    } else m.geometry = g;
+    m.userData.scorch = marks;
+    m.position.copy(at);
+    m.updateMatrixWorld(true);
+    dress(m);
+  });
+  addObjects(extras, { place: false, select: false });
+  changed(mesh);
+  toast(`It came apart into ${parts.length} pieces`);
+}
 let physCam = null;
 initPhysics({
   state, scene, worldBox, viewport, canvas: renderer.domElement, skin: () => api.skin(),

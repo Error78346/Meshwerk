@@ -122,6 +122,47 @@ function split({ item, z, point, normal, part }) {
   return [{ ...finalize(p), part }];
 }
 
+// ---------- the separate bodies a mesh is made of (after something has been cut right through) ----------
+// Returns [] when it is still all one piece. Specks under half a cubic millimetre are left out.
+function pieces({ item }) {
+  const P = item.position, index = item.index;
+  const count = index ? index.length : P.length / 3;
+  const ids = new Map(), parent = [], corner = new Int32Array(count);
+  const find = (a) => { while (parent[a] !== a) a = parent[a] = parent[parent[a]]; return a; };
+  for (let i = 0; i < count; i++) {
+    const v = index ? index[i] : i;
+    const key = `${Math.round(P[v * 3] * 1000)},${Math.round(P[v * 3 + 1] * 1000)},${Math.round(P[v * 3 + 2] * 1000)}`;
+    let id = ids.get(key);
+    if (id === undefined) { id = parent.length; parent.push(id); ids.set(key, id); }
+    corner[i] = id;
+    if (i % 3) parent[find(id)] = find(corner[i - (i % 3)]);
+  }
+  const bodies = new Map();
+  for (let t = 0; t < count; t += 3) {
+    const root = find(corner[t]);
+    let b = bodies.get(root);
+    if (!b) bodies.set(root, b = { tris: [], volume: 0, box: new Box3() });
+    b.tris.push(t);
+    const [a, c, d] = [0, 1, 2].map((k) => new Vector3().fromArray(P, (index ? index[t + k] : t + k) * 3));
+    b.box.expandByPoint(a).expandByPoint(c).expandByPoint(d);
+    b.volume += a.dot(c.cross(d)) / 6;
+  }
+  const solids = [...bodies.values()].filter((b) => b.volume > 0.5).sort((x, y) => y.volume - x.volume);
+  if (solids.length < 2) return [];
+  // an inward-facing surface is a hollow inside one of the solids: it goes with that one
+  for (const hole of bodies.values()) {
+    if (hole.volume >= -0.5) continue;
+    const host = [...solids].reverse().find((s) => s.box.containsBox(hole.box));
+    if (host) for (const t of hole.tris) host.tris.push(t);
+  }
+  return solids.map((b) => {
+    const position = new Float32Array(b.tris.length * 9);
+    b.tris.forEach((t, n) => { for (let k = 0; k < 3; k++) { const v = index ? index[t + k] : t + k; position.set(P.subarray(v * 3, v * 3 + 3), n * 9 + k * 3); } });
+    const g = toGeometry({ position });
+    return finalize({ position, normal: g.attributes.normal.array });
+  });
+}
+
 // ---------- Simplify (meshoptimizer, WASM) ----------
 async function simplify({ item, ratio }) {
   progress(0.05);
@@ -468,7 +509,7 @@ function bambuWrite({ data, entries, plateCount }) {
   return { bytes: writeBambu(data, entries, plateCount) };
 }
 
-const handlers = { csg, split, simplify, repair, prep, objXml, pack3mf, exportStl, exportObj, parse, bambuRead, bambuWrite };
+const handlers = { csg, pieces, split, simplify, repair, prep, objXml, pack3mf, exportStl, exportObj, parse, bambuRead, bambuWrite };
 
 // icon / image / SVG -> extruded 3D (src/trace.js)
 handlers.trace = (p) => { progress(0.2); const g = traceGeometry(p); progress(0.8); return [finalize(pack(g))]; };
