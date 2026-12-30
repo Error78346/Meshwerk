@@ -12,7 +12,7 @@ import { writeMsh, readMsh } from './project.js';
 import * as PL from './plates.js';
 import { MATTERS, matterOf, initMatter, dress } from './matter.js';
 import { brush, BRUSHES, initSculpt, sculptDown, sculptMove, sculptUp, sculptHover, hideSculpt, sculptRing } from './sculpt.js';
-import { initLaser, laserDown, laserMove, laserUp, hideLaser, laserFx } from './laser.js';
+import { initLaser, laserDown, laserMove, laserUp, hideLaser, laserFx, laserPanel } from './laser.js';
 import { initPhysics, startPhysics, stopPhysics, physicsRunning, physicsState } from './physics.js';
 import { TOOLS, initMeasure, openMeasure, hideMeasure, measureHover, measureClick, measureFrame, measureGroup, measureKind, gapBetween } from './measure.js';
 import { initBore, openBore, boreHover, boreClick, hideBore, boreGhost, resizeBored, redrill, copyBore } from './bore.js';
@@ -1539,6 +1539,7 @@ function setTool(t) {
   if (t !== 'measure') hideMeasure();
   if (t !== 'sculpt') hideSculpt();
   if (t !== 'laser') hideLaser();
+  laserPanel(t === 'laser');
   // panels that configure particular objects close by themselves when those are deselected
   state.toolTargets = ['shape', 'split', 'simplify', 'inlay'].includes(t) ? state.selection.slice() : null;
   splitPlane.visible = splitArrow.visible = false;
@@ -3102,7 +3103,8 @@ const rayFrom = (ev) => {
 };
 const changed = () => { refreshAll(); };
 initSculpt({ scene, requestRender, toast, pushUndo, worldBox, inlaysOf, freeForm, rayFrom, dress, cam: () => camera, done: changed });
-initLaser({ scene, state, requestRender, toast, pushUndo, pick, rayFrom, inlaysOf, localItem, itemTransfers, job, geometryFromArrays, flipWinding, freeForm, removeObjects, cam: () => camera, done: changed });
+initLaser({ scene, state, requestRender, toast, pushUndo, pick, rayFrom, inlaysOf, localItem, itemTransfers, job, geometryFromArrays, flipWinding, freeForm, removeObjects, cam: () => camera, done: changed,
+  saved: async () => (await api.getSettings()).laser, save: (laser) => api.setSettings({ laser }) });
 let physCam = null;
 initPhysics({
   state, scene, worldBox, viewport, canvas: renderer.domElement, skin: () => api.skin(),
