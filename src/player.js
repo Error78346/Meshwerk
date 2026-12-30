@@ -22,7 +22,8 @@ function skinBox(w, h, d, u, v, H, grow = 0) {
   // three's face order: +x, -x, +y, -y, +z (front), -z
   const faces = [[u + d + w, v + d, d, h], [u, v + d, d, h], [u + d, v, w, d], [u + d + w, v, w, d], [u + d, v + d, w, h], [u + d + w + d, v + d, w, h]];
   faces.forEach(([px, py, fw, fh], i) => {
-    const u0 = px / 64, u1 = (px + fw) / 64, t = 1 - py / H, b = 1 - (py + fh) / H;
+    // pulled in a hair, so an edge never picks up the neighbouring picture
+    const e = 0.02, u0 = (px + e) / 64, u1 = (px + fw - e) / 64, t = 1 - (py + e) / H, b = 1 - (py + fh - e) / H;
     [[u0, t], [u1, t], [u0, b], [u1, b]].forEach(([a, c], k) => uv.setXY(i * 4 + k, a, c));
   });
   return g;
@@ -65,9 +66,13 @@ export function makePlayer(skin, height) {
 
   // the arm you see in front of you (placed in the camera's own space)
   const hand = part(arm, 12, 4, [0, 0, 0], -6, [40, 16], [40, 32]);
-  hand.scale.setScalar(height / 90);
-  hand.position.set(height * 0.2, -height * 0.19, -height * 0.19);
-  hand.rotation.set(1.9, 0, -0.15);
+  // chunky and close, coming in from the bottom right corner
+  hand.scale.setScalar(height / 55);
+  hand.position.set(height * 0.296, -height * 0.228, -height * 0.181);
+  const along = new THREE.Vector3(-0.35, 0.45, -0.82).normalize(); // turned a little so you see two sides
+  const rest = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, -1, 0), along).premultiply(new THREE.Quaternion().setFromAxisAngle(along, 0.6));
+  const chop = new THREE.Quaternion(), across = new THREE.Vector3(1, 0, 0);
+  hand.quaternion.copy(rest);
 
   return {
     figure, hand,
@@ -78,7 +83,7 @@ export function makePlayer(skin, height) {
       const s = Math.sin(swing) * 0.7;
       rightLeg.rotation.x = s; leftLeg.rotation.x = -s;
       leftArm.rotation.x = s; rightArm.rotation.x = -s - strike * 1.4;
-      hand.rotation.x = 1.9 + Math.sin(strike * Math.PI) * 0.7;
+      hand.quaternion.copy(rest).premultiply(chop.setFromAxisAngle(across, -Math.sin(strike * Math.PI) * 0.6));
     },
     dispose() {
       for (const o of [figure, hand]) o.traverse((m) => m.geometry && m.geometry.dispose());
