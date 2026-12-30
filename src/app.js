@@ -1013,10 +1013,15 @@ const raycaster = new THREE.Raycaster();
 raycaster.firstHitOnly = true;
 const ndc = new THREE.Vector2();
 function pick(ev) {
-  const r = renderer.domElement.getBoundingClientRect();
-  ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
-  raycaster.setFromCamera(ndc, camera);
-  const hits = raycaster.intersectObjects(state.objects.filter((o) => o.visible), false);
+  if (ev.ray) raycaster.set(ev.ray.origin, ev.ray.direction);
+  else {
+    const r = renderer.domElement.getBoundingClientRect();
+    ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
+    raycaster.setFromCamera(ndc, camera);
+  }
+  // in the physics sim there are also placed things and cut pieces, which are only in the scene
+  const list = physicsRunning() ? scene.children.filter((o) => o.isMesh && o.visible && o.geometry.boundsTree && o.userData.id !== undefined) : state.objects.filter((o) => o.visible);
+  const hits = raycaster.intersectObjects(list, false);
   return hits[0] || null;
 }
 function rayToZPlane(ev, z) {
@@ -3102,6 +3107,7 @@ Object.assign(window.__forge, { openAdd, openLibrary, openImageOptions, liftBy, 
 // materials, sculpting, the extra, and the physics sim
 initMatter(renderer);
 const rayFrom = (ev) => {
+  if (ev.ray) return ev.ray.clone();
   const r = renderer.domElement.getBoundingClientRect();
   ndc.set(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1);
   raycaster.setFromCamera(ndc, camera);
@@ -3112,11 +3118,12 @@ initSculpt({ scene, requestRender, toast, pushUndo, worldBox, inlaysOf, freeForm
 initLaser({ scene, state, requestRender, toast, pushUndo, pick, rayFrom, inlaysOf, localItem, itemTransfers, job, geometryFromArrays, flipWinding, freeForm, removeObjects, cam: () => camera, done: changed, separate,
   saved: async () => (await api.getSettings()).laser, save: (laser) => api.setSettings({ laser }) });
 // splits an object into its unconnected bodies; the biggest stays the object it was
-async function separate(mesh) {
-  if (!state.objects.includes(mesh)) return;
+// (`loose`: in the physics sim the new pieces go in the scene only, and are handed back to it)
+async function separate(mesh, loose) {
+  if (mesh.parent !== scene) return;
   const item = localItem(mesh);
   const parts = await job('pieces', { item }, itemTransfers([item]));
-  if (parts.length < 2 || !state.objects.includes(mesh)) return;
+  if (parts.length < 2 || mesh.parent !== scene) return;
   mesh.updateMatrixWorld(true);
   const was = mesh.matrixWorld.clone(), spots = mesh.userData.scorch;
   const extras = [];
@@ -3141,13 +3148,15 @@ async function separate(mesh) {
     m.updateMatrixWorld(true);
     dress(m);
   });
-  addObjects(extras, { place: false, select: false });
+  if (loose) for (const m of extras) scene.add(m); else addObjects(extras, { place: false, select: false });
   changed(mesh);
   toast(`It came apart into ${parts.length} pieces`);
+  return extras;
 }
 let physCam = null;
 initPhysics({
-  state, scene, worldBox, viewport, canvas: renderer.domElement, skin: () => api.skin(),
+  state, scene, worldBox, viewport, canvas: renderer.domElement, skin: () => api.skin(), dress, toast, pick, refresh: () => refreshAll(),
+  laser: { down: laserDown, up: laserUp, panel: laserPanel },
   clone: (m) => {
     const c = new THREE.Mesh(m.geometry, hasAppearance(m) ? materialsOf(m).map((x) => x.clone()) : makeMaterial(m.userData.color));
     c.userData = { ...m.userData, id: nextId++ }; delete c.userData.group;
@@ -3206,8 +3215,9 @@ initPhysics({
     requestRender();
   },
   leave: (keep) => { stopPhysics(keep); setUiMode('edit'); },
-  keep: (after, added, removed) => {
+  keep: (after, added, removed, burnt) => {
     pushUndo();
+    for (const b of burnt) { b.m.geometry = b.g; b.m.material = b.mat; b.m.userData.scorch = b.sc; b.m.userData.appearance = b.ap; dress(b.m); }
     if (removed.length) removeObjects(removed);
     if (added.length) addObjects(added, { place: false });
     for (const o of after) { o.m.position.copy(o.p); o.m.quaternion.copy(o.q); o.m.updateMatrixWorld(true); }

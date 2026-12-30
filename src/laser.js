@@ -116,11 +116,13 @@ function aim(hit) {
   ctx.requestRender();
 }
 
-export async function laserDown(ev) {
-  beam = { ev, held: true, cuts: 0, cut: new Set() };
+// In the editor the beam follows the mouse. The physics sim passes its own `sim`: where it points now
+// (a ray), and what to tell it while something is being burnt.
+export async function laserDown(ev, sim = null) {
+  beam = { ev, sim, held: true, cuts: 0, cut: new Set() };
   const mine = beam;
   while (beam === mine && mine.held) {
-    const at = { clientX: mine.ev.clientX, clientY: mine.ev.clientY };
+    const at = sim ? { ray: sim.ray() } : { clientX: mine.ev.clientX, clientY: mine.ev.clientY };
     const hit = ctx.pick(at);
     aim(hit);
     const target = hit ? hit.object : mine.last && mine.last.mesh; // just slid off an edge: finish the line
@@ -133,8 +135,22 @@ export async function laserDown(ev) {
   if (beam === mine) { beam = null; fx.visible = false; ctx.requestRender(); }
   // cut right through? then they are separate objects now (part of the same undo step)
   for (const mesh of mine.cut) {
-    try { await ctx.separate(mesh); } catch (e) { console.error(e); }
+    if (sim && !sim.alive()) return;
+    let pieces = [];
+    try { pieces = (await ctx.separate(mesh, !!sim)) || []; } catch (e) { console.error(e); }
+    if (sim && sim.alive()) sim.done(mesh, pieces);
   }
+}
+// between two places the beam has been, and how far apart they are (in screen pixels, or as good as)
+function between(a, b, t) {
+  if (a.ray) return { ray: new THREE.Ray(a.ray.origin.clone().lerp(b.ray.origin, t), a.ray.direction.clone().lerp(b.ray.direction, t).normalize()) };
+  return { clientX: a.clientX + (b.clientX - a.clientX) * t, clientY: a.clientY + (b.clientY - a.clientY) * t };
+}
+const apart = (a, b) => a.ray ? a.ray.direction.angleTo(b.ray.direction) * 900 + a.ray.origin.distanceTo(b.ray.origin) * 8 : Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+// one undo step per hold (the physics sim has its own way back)
+function step(mine, mesh) {
+  if (mine.sim) mine.sim.touch(mesh); else if (!mine.cuts) ctx.pushUndo();
+  mine.cuts++;
 }
 export function laserMove(ev) { if (beam) { beam.ev = ev; aim(ctx.pick(ev)); } else aim(ctx.pick(ev)); }
 export function laserUp() { if (beam) { beam.held = false; beam = null; } if (fx) { fx.visible = false; ctx.requestRender(); } }
@@ -155,12 +171,13 @@ function path(at, hit, mine) {
   const from = mine.last;
   const mesh = from ? from.mesh : hit && hit.object;
   if (!mesh) return { mesh, shots };
-  let depthAt = from ? from.depthAt : 0;
+  // how deep it was working, measured again from where the beam starts now (you may have walked)
+  let depthAt = !from ? 0 : from.end ? from.end.point.distanceTo(ctx.rayFrom(at).origin) : from.depthAt;
   if (from) {
-    const px = Math.hypot(at.clientX - from.x, at.clientY - from.y);
+    const px = apart(from.at, at);
     const n = Math.max(1, Math.min(MAX_STEPS, Math.ceil(px / 4)));
     for (let i = 1; i <= n; i++) {
-      const p = { clientX: from.x + (at.clientX - from.x) * i / n, clientY: from.y + (at.clientY - from.y) * i / n };
+      const p = between(from.at, at, i / n);
       const found = probe(p, mesh, depthAt);
       if (!found) continue;
       depthAt = found.point.distanceTo(ctx.rayFrom(p).origin);
@@ -173,7 +190,7 @@ function path(at, hit, mine) {
   // join on to the last shot. Off the object the position is still remembered, so the next stroke
   // back on to it starts right at the edge.
   if (from && from.end && shots.length) shots.unshift(from.end);
-  mine.last = { mesh, x: at.clientX, y: at.clientY, depthAt, end: shots.length ? shots[shots.length - 1] : null };
+  mine.last = { mesh, at, depthAt, end: shots.length ? shots[shots.length - 1] : null };
   return { mesh, shots };
 }
 
@@ -228,24 +245,28 @@ function scorch(mesh, shots, e) {
 
 async function burn(at, hit, mine) {
   const { mesh, shots } = path(at, hit, mine);
-  if (!shots.length || !ctx.state.objects.includes(mesh)) return;
+  if (!shots.length || mesh.parent !== ctx.scene) return;
   mesh.updateMatrixWorld(true);
   const e = effect(mesh), does = verdict(e);
   if (does === 'none') return;
   if (does === 'mark') { // only a mark on the surface: the shape stays as it is
-    if (!mine.cuts++) ctx.pushUndo();
+    step(mine, mesh);
     scorch(mesh, shots, e);
     ctx.requestRender();
     return;
   }
   const items = [ctx.localItem(mesh), ...slots(shots, bite(e)).map((c) => ctx.localItem(c))];
   const [r] = await ctx.job('csg', { op: 'subtract', items, final: true }, ctx.itemTransfers(items));
-  if (!ctx.state.objects.includes(mesh)) return;
-  if (!mine.cuts++) ctx.pushUndo();
+  if (mesh.parent !== ctx.scene || (mine.sim && !mine.sim.alive())) return;
+  step(mine, mesh);
   mine.cut.add(mesh);
   scorch(mesh, shots, e);
   const g = ctx.geometryFromArrays(r);
-  if (!g.attributes.position.count) { ctx.removeObjects([mesh]); ctx.done(); return; }
+  if (!g.attributes.position.count) {
+    mine.cut.delete(mesh);
+    if (mine.sim) mine.sim.gone(mesh); else { ctx.removeObjects([mesh]); ctx.done(); }
+    return;
+  }
   mesh.updateMatrixWorld(true);
   const inv = mesh.matrixWorld.clone().invert();
   // the worker hands the result back re-centred: put it where it was, or the object creeps with every shot

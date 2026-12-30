@@ -36,7 +36,8 @@ export async function startPhysics() {
   const k = s.k;
   for (const list of sets.values()) addBody(s, list);
   s.home = new Map(objects.map((m) => [m, { p: m.position.clone(), q: m.quaternion.clone() }]));
-  s.originals = new Set(objects); s.mined = new Set(); s.placed = new Set();
+  s.originals = new Set(objects); s.mined = new Set(); s.placed = new Set(); s.burnt = new Set();
+  s.before = new Map(objects.map((m) => [m, shapeOf(m)]));
   s.inv = [blockItem()]; s.slot = 0; s.view = 'first'; s.swing = 0; s.strike = 0;
 
   // you: a capsule standing just in front of everything
@@ -74,6 +75,9 @@ export async function startPhysics() {
   };
   s.raf = requestAnimationFrame(frame);
 }
+
+// what a mesh looks like, so it can be put back (or kept)
+const shapeOf = (m) => ({ m, g: m.geometry, mat: m.material, sc: m.userData.scorch, ap: m.userData.appearance });
 
 // one body for a set of meshes that move together
 function addBody(s, list) {
@@ -125,7 +129,7 @@ function blockItem() { return { name: 'Block', count: Infinity, block: true }; }
 function setView(s, name) {
   s.view = view = VIEWS.includes(name) ? name : 'first';
   ctx.saveView(s.view);
-  s.holding = null; s.grab = null;
+  s.holding = null; s.grab = null; ceasefire(s);
   if (s.view === 'over' && document.pointerLockElement) document.exitPointerLock();
   const eye = eyeOf(s);
   ctx.overhead(s.view === 'over', eye, yourHeight);
@@ -143,6 +147,60 @@ function aim(s, from) {
   const entry = parent && s.bodies.find((b) => b.body.handle === parent.handle);
   const point = ray.pointAt(hit.timeOfImpact);
   return { entry, point: new THREE.Vector3(point.x / k, point.y / k, point.z / k), normal: new THREE.Vector3(hit.normal.x, hit.normal.y, hit.normal.z) };
+}
+
+// ---------- the laser ----------
+const laserItem = () => ({ name: 'Laser', laser: true, count: Infinity, color: '#2f6bff' });
+const lasing = (s) => !!(s.inv[s.slot] && s.inv[s.slot].laser);
+const entryOf = (s, mesh) => s.bodies.find((b) => b.parts.some((p) => p.m === mesh));
+function laserPanel(s, on) { s.panel = on; ctx.laser.panel(on); if (on && document.pointerLockElement) document.exitPointerLock(); }
+// point is a mouse event (overhead); without one the beam goes where you look
+function fire(s, point) {
+  s.firing = true;
+  let at = point ? { clientX: point.clientX, clientY: point.clientY } : null;
+  s.pointAt = (e) => { if (at) at = { clientX: e.clientX, clientY: e.clientY }; };
+  ctx.laser.down(null, {
+    ray: () => at ? ctx.rayFrom(at) : new THREE.Ray(eyeOf(s), look(s)),
+    alive: () => sim === s,
+    // held still under the beam, so the cut lines up; it drops when you let go
+    touch(mesh) {
+      const entry = entryOf(s, mesh);
+      if (entry && !entry.held) { entry.held = true; entry.body.setBodyType(RAPIER.RigidBodyType.Fixed, true); }
+      s.burnt.add(mesh);
+    },
+    // the new shape gets a new collider, and whatever came off it falls on its own
+    done(mesh, pieces) {
+      const entry = entryOf(s, mesh);
+      if (!entry) return;
+      const list = entry.parts.map((p) => p.m);
+      drop(s, entry);
+      addBody(s, list);
+      for (const m of pieces) { s.placed.add(m); addBody(s, [m]); }
+      for (const b of s.bodies) b.body.wakeUp();
+    },
+    gone(mesh) {
+      const entry = entryOf(s, mesh);
+      if (!entry) return;
+      const rest = entry.parts.map((p) => p.m).filter((m) => m !== mesh);
+      drop(s, entry);
+      ctx.scene.remove(mesh);
+      if (s.originals.has(mesh)) s.mined.add(mesh); else s.placed.delete(mesh);
+      if (rest.length) addBody(s, rest);
+      for (const b of s.bodies) b.body.wakeUp();
+    },
+  }).then(release.bind(null, s));
+}
+function drop(s, entry) { s.world.removeRigidBody(entry.body); s.bodies.splice(s.bodies.indexOf(entry), 1); }
+// anything only scorched is let go here (cut things were already rebuilt)
+function release(s) {
+  if (sim !== s || s.firing) return;
+  for (const b of s.bodies) if (b.held) { b.held = false; b.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true); }
+}
+function ceasefire(s) {
+  if (!s.firing) return;
+  s.firing = false;
+  ctx.laser.up();
+  release(s);
 }
 
 // takes the object out of the world and into your bar
@@ -168,7 +226,7 @@ function mine(s, entry) {
 // puts the chosen item against the face you're looking at, lined up on a grid of its own size
 function put(s, from) {
   const at = aim(s, from), item = s.inv[s.slot];
-  if (!at || !item) return;
+  if (!at || !item || item.laser) return;
   const size = yourHeight / 1.7; // a block is about a metre to you
   const meshes = item.block ? [ctx.newBlock(size)] : item.kind ? ctx.newShape(item.kind) : item.parts.map((p) => {
     const m = ctx.clone(p.source);
@@ -199,19 +257,20 @@ function put(s, from) {
 function inventory(s, open = !s.inventory) {
   if (s.inventory) { s.inventory.remove(); s.inventory = null; }
   if (!open) return;
-  s.keys.clear(); s.holding = null;
+  s.keys.clear(); s.holding = null; ceasefire(s);
   if (document.pointerLockElement) document.exitPointerLock();
   const shapes = ctx.shapes();
   const mined = s.inv.filter((i) => i.parts);
   const button = (label, attrs, color) => `<button class="btn" ${attrs}><i style="background:${color}"></i>${escapeHtml(label)}</button>`;
   const el = s.inventory = document.createElement('div');
   el.id = 'phInv'; el.className = 'floating';
-  el.innerHTML = `<h3>Inventory <span>E or Esc closes</span></h3><div class="grid">${button('Block', 'data-block', '#b07a45')}${shapes.map((t) => button(t.name, `data-kind="${t.kind}"`, '#8fa3b8')).join('')}</div>`
+  el.innerHTML = `<h3>Inventory <span>E or Esc closes</span></h3><div class="grid">${button('Block', 'data-block', '#b07a45')}${button('Laser', 'data-laser', '#2f6bff')}${shapes.map((t) => button(t.name, `data-kind="${t.kind}"`, '#8fa3b8')).join('')}</div>`
     + (mined.length ? `<h3>Mined</h3><div class="grid">${mined.map((it, i) => button(`${it.name} ×${it.count}`, `data-mined="${i}"`, it.color)).join('')}</div>` : '');
   el.onclick = (e) => {
     const b = e.target.closest('button'); if (!b) return;
     if (b.dataset.mined !== undefined) take(s, mined[+b.dataset.mined]);
     else if (b.dataset.kind) { const t = shapes.find((x) => x.kind === b.dataset.kind); take(s, s.inv.find((i) => i.kind === t.kind) || { name: t.name, kind: t.kind, apart: t.pair, count: Infinity, color: '#8fa3b8' }); }
+    else if (b.dataset.laser !== undefined) { take(s, s.inv.find((i) => i.laser) || laserItem()); ctx.toast('Hold to fire · right-click for its settings'); }
     else take(s, s.inv.find((i) => i.block) || blockItem());
     inventory(s, false);
   };
@@ -260,6 +319,7 @@ function haul(s) {
 function bar(s) {
   const el = s.hud && s.hud.querySelector('#phBar');
   if (!el) return;
+  if (!lasing(s)) { ceasefire(s); if (s.panel) laserPanel(s, false); }
   el.innerHTML = s.inv.slice(0, 9).map((it, i) => `<div class="slot${i === s.slot ? ' on' : ''}" title="${escapeHtml(it.name)}"><i style="background:${it.block ? '#b07a45' : it.color}"></i><span>${escapeHtml(it.name)}</span><b>${it.count === Infinity ? '∞' : it.count}</b></div>`).join('');
 }
 const escapeHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -268,7 +328,7 @@ const escapeHtml = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '
 function dig(s, dt) {
   const ring = s.hud.querySelector('.dig');
   let done = 0;
-  if (s.holding && !s.holding.used) {
+  if (s.holding && !s.holding.used && !lasing(s)) {
     const at = aim(s);
     if (at && at.entry) {
       if (s.holding.entry !== at.entry) { s.holding.entry = at.entry; s.holding.time = 0; }
@@ -370,19 +430,21 @@ function listen(s) {
     if (s.view === 'over') {
       // on an object: pick it up. Anywhere else the mouse moves the view, as in the editor.
       if (e.button === 2) right = { x: e.clientX, y: e.clientY };
+      else if (e.button === 0 && lasing(s)) { if (ctx.pick(e)) { e.stopImmediatePropagation(); e.preventDefault(); fire(s, e); } }
       else if (e.button === 0 && pickUp(s, e)) { e.stopImmediatePropagation(); e.preventDefault(); }
       return;
     }
     e.stopImmediatePropagation(); e.preventDefault();
-    if (e.button === 2) { put(s); return; }
+    if (e.button === 2) { if (lasing(s)) laserPanel(s, !s.panel); else put(s); return; }
     if (e.button !== 0) return;
-    s.holding = { at: performance.now(), time: 0, used: false };
     if (document.pointerLockElement !== canvas) drag = { x: e.clientX, y: e.clientY, moved: 0 };
+    if (lasing(s)) { fire(s); return; }
+    s.holding = { at: performance.now(), time: 0, used: false };
   };
   const wheel = (e) => { if (s.view === 'over') return; e.stopImmediatePropagation(); e.preventDefault(); s.slot = (s.slot + (e.deltaY > 0 ? 1 : -1) + s.inv.length) % s.inv.length; bar(s); };
   const menu = (e) => e.preventDefault();
   const move = (e) => {
-    if (s.view === 'over') { if (s.grab) carry(s, e); return; }
+    if (s.view === 'over') { if (s.grab) carry(s, e); if (s.firing) s.pointAt(e); return; }
     const locked = document.pointerLockElement === canvas;
     if (!locked && !drag) return;
     const dx = locked ? e.movementX : e.clientX - drag.x, dy = locked ? e.movementY : e.clientY - drag.y;
@@ -391,12 +453,18 @@ function listen(s) {
   };
   const up = (e) => {
     if (s.view === 'over') {
-      if (e.button === 0) s.grab = null;
-      if (e.button === 2 && right && Math.hypot(e.clientX - right.x, e.clientY - right.y) < 5) put(s, ctx.rayFrom(e));
+      if (e.button === 0) { s.grab = null; ceasefire(s); }
+      if (e.button === 2 && right && Math.hypot(e.clientX - right.x, e.clientY - right.y) < 5) { if (lasing(s)) laserPanel(s, !s.panel); else put(s, ctx.rayFrom(e)); }
       if (e.button === 2) right = null;
       return;
     }
     if (e.button !== 0) return;
+    if (s.firing) {
+      ceasefire(s);
+      if (drag && !s.panel && canvas.requestPointerLock) Promise.resolve(canvas.requestPointerLock()).catch(() => {});
+      drag = null;
+      return;
+    }
     // a quick tap pushes
     if (s.holding && !s.holding.used && performance.now() - s.holding.at < 250) {
       shove(s); s.strike = 1;
@@ -405,7 +473,7 @@ function listen(s) {
     s.holding = null;
     drag = null;
   };
-  const blur = () => s.keys.clear();
+  const blur = () => { s.keys.clear(); ceasefire(s); };
   const on = [[window, 'keydown', key], [window, 'keyup', key], [canvas, 'pointerdown', down], [window, 'pointermove', move], [window, 'pointerup', up], [window, 'blur', blur], [canvas, 'wheel', wheel], [canvas, 'contextmenu', menu]];
   for (const [t, n, fn] of on) t.addEventListener(n, fn, true);
   s.unlisten = () => { for (const [t, n, fn] of on) t.removeEventListener(n, fn, true); };
@@ -419,7 +487,7 @@ function hud(s) {
       <span><b>WASD</b> walk · <b>Space</b> jump · <b>Click</b> push · <b>Hold</b> mine (overhead: pick up and throw) · <b>Right-click</b> place · <b>E</b> inventory · <b>F5</b> view · <b>Esc</b> leave</span>
       <label>Your size <input type="range" id="phSize" min="15" max="200" value="${yourHeight}"></label>
       <button class="btn" id="phReset">Reset (R)</button>
-      <button class="btn" id="phKeep" title="Leave the objects where they ended up (you can undo it)">Keep positions</button>
+      <button class="btn" id="phKeep" title="Leave the objects as they ended up (you can undo it)">Keep changes</button>
       <button class="btn primary" id="phExit">Exit</button>
     </div>`;
   ctx.viewport.appendChild(el);
@@ -439,20 +507,27 @@ export function stopPhysics(keep = false) {
   if (!s.restore) return; // still loading
   cancelAnimationFrame(s.raf);
   s.unlisten();
+  ceasefire(s);
+  if (s.panel) ctx.laser.panel(false);
   if (document.pointerLockElement) document.exitPointerLock();
   s.hud.remove();
   const parts = s.bodies.flatMap((b) => b.parts);
   const after = parts.filter((p) => s.originals.has(p.m)).map((p) => ({ m: p.m, p: p.m.position.clone(), q: p.m.quaternion.clone() }));
   const added = parts.filter((p) => s.placed.has(p.m)).map((p) => p.m);
-  const put = new Map(parts.filter((p) => s.originals.has(p.m)).map((p) => [p.m, p]));
-  for (const [m, p] of put) { m.position.copy(p.p); m.quaternion.copy(p.q); m.updateMatrixWorld(true); }
+  const burnt = [...s.burnt].filter((m) => s.originals.has(m) && !s.mined.has(m)).map(shapeOf);
+  // back as it was: where it stood, and unburnt
+  for (const m of s.originals) {
+    const was = s.home.get(m), shape = s.before.get(m);
+    if (s.burnt.has(m)) { m.geometry = shape.g; m.material = shape.mat; m.userData.scorch = shape.sc; m.userData.appearance = shape.ap; ctx.dress(m); }
+    m.position.copy(was.p); m.quaternion.copy(was.q); m.updateMatrixWorld(true);
+  }
   // mined things go back where they were; placed things go away (unless kept, below)
-  for (const m of s.mined) { const was = s.home.get(m); m.position.copy(was.p); m.quaternion.copy(was.q); m.updateMatrixWorld(true); ctx.scene.add(m); }
+  for (const m of s.mined) ctx.scene.add(m);
   for (const m of s.placed) ctx.scene.remove(m);
   ctx.scene.remove(s.cam, s.player.figure);
   s.player.dispose();
   s.world.free();
   s.restore();
-  if (keep) ctx.keep(after, added, [...s.mined]);
+  if (keep) ctx.keep(after, added, [...s.mined], burnt); else if (s.burnt.size) ctx.refresh();
 }
 export const physicsState = () => sim && { skin: sim.skinFrom, view: sim.view, grabbed: !!sim.grab, inventory: (sim.inv || []).map((i) => `${i.name}×${i.count}`), bodies: sim.bodies.length, me: sim.me && sim.me.translation(), yaw: sim.yaw };
