@@ -1941,9 +1941,20 @@ async function openFile() {
   if (!(await confirmDiscard())) return;
   await openLoaded(files[0]);
 }
+// Import: a 3MF comes in as a new project of its own, saved straight away as a .msh
+async function importProject(file) {
+  const f = file || (await api.openDialog({ title: 'Import 3MF', kind: '3mf' }))[0];
+  if (!f || !(await confirmDiscard())) return false;
+  if (!(await openLoaded(f))) return false;
+  const path = await api.newProjectPath(fileNameFor(stem(f.name)));
+  state.projectName = state.docName = stem(path.split(/[\\/]/).pop());
+  state.docPath = path; state.keepFormat = true;
+  updateTitle();
+  return await save();
+}
 async function openLoaded(f) {
   // a file that failed to load must not become the save target of the scene still on screen
-  if (!(await importFiles([f], { replace: true }))) return;
+  if (!(await importFiles([f], { replace: true }))) return false;
   hideWelcome();
   state.projectName = extOf(f.name) === 'msh' ? state.loadedName : null;
   state.docName = state.projectName || stem(f.name);
@@ -1954,6 +1965,7 @@ async function openLoaded(f) {
   state.pristineCopy = !!state.docPath && extOf(state.docPath) === '3mf';
   undoStack.length = 0; redoStack.length = 0; updateTitle();
   rememberOpen();
+  return true;
 }
 async function importDialog() {
   const files = await api.openDialog({ title: 'Add to scene', multi: true });
@@ -2160,7 +2172,7 @@ async function syncBambuButton() {
   noBambu = !(await api.bambuPath());
   const b = $('#bambuBtn');
   b.innerHTML = noBambu ? document.querySelector('#menu [data-cmd="save"] svg').outerHTML + '<span>Save</span>' : bambuButton;
-  b.title = noBambu ? 'Save (Ctrl+S)' : 'Copy to <name>_bambu.3mf and open it in Bambu Studio (Ctrl+P)';
+  b.title = noBambu ? 'Save (Ctrl+S)' : 'Copy to Meshwerk/bambu/<name>_bambu.3mf and open it in Bambu Studio (Ctrl+P)';
   document.querySelector('#menu [data-cmd="bambu"]').classList.toggle('hidden', noBambu);
 }
 // installed while Meshwerk was open: notice when you come back to it
@@ -2561,7 +2573,7 @@ const TABS = {
     btn(ICONS.keys, 'Shortcuts', showShortcuts),
     btn(ICONS.printer, 'Bambu path', locateBambu),
     btn(ICONS.update, 'Check for updates', () => api.checkUpdates()),
-    btn(ICONS.info, 'About', async () => ask('Meshwerk ' + (await api.version()), 'A fast 3D builder.\n\nRendering only happens when something changes, picking and booleans use BVH acceleration, and heavy jobs run on every CPU core.\n\n“Open in Bambu Studio” opens a Bambu project file itself (saving your edits into it, print settings kept). For other files it writes <name>_bambu.3mf next to yours and opens that.', ['OK'])),
+    btn(ICONS.info, 'About', async () => ask('Meshwerk ' + (await api.version()), 'A fast 3D builder.\n\nRendering only happens when something changes, picking and booleans use BVH acceleration, and heavy jobs run on every CPU core.\n\n“Open in Bambu Studio” opens a Bambu project file itself (saving your edits into it, print settings kept). For other files it writes <name>_bambu.3mf into 3D Objects/Meshwerk/bambu and opens that.', ['OK'])),
   ],
 };
 let currentTab = 'insert';
@@ -3032,14 +3044,14 @@ if (api.platform === 'darwin') {
   homeView();
   resize();
   refreshUI();
-  initWelcome({ api, toast, newProject, openFile, open: async (f) => { if (await confirmDiscard()) await openLoaded(f); } });
+  initWelcome({ api, toast, newProject, openFile, importProject: () => importProject(), open: async (f) => { if (await confirmDiscard()) await openLoaded(f); } });
   const info = await api.startupInfo();
   const f = await api.startupFile();
   if (info.recover) await loadRecovery(info.recover);
   else if (info.orphans.length) await offerRecovery(info.orphans, !!f);
   if (f) await openLoaded(f);
   else if (!state.objects.length && info.welcome) await showWelcome();
-  Object.assign(window.__forge, { writeRecovery, newProject, save, showWelcome });
+  Object.assign(window.__forge, { writeRecovery, newProject, save, showWelcome, importProject });
 })();
 
 // debug hook for automated checks

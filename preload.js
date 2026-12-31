@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('forge', {
   writeFile: (p, data) => ipcRenderer.invoke('file:write', p, data),
   copyFile: (src, dst) => ipcRenderer.invoke('file:copy', src, dst),
   bambuCopyPath: (p) => ipcRenderer.invoke('path:bambu-copy', p),
+  newProjectPath: (name) => ipcRenderer.invoke('path:new-project', name),
   openInBambu: (p) => ipcRenderer.invoke('bambu:open', p),
   locateBambu: () => ipcRenderer.invoke('bambu:locate'),
   bambuPath: () => ipcRenderer.invoke('bambu:path'),

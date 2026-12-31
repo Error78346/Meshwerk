@@ -40,6 +40,7 @@ export async function showWelcome() {
       <h1>Meshwerk</h1>
       <button class="wl-big" data-a="new"><svg viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H6zM14 2v6h6M13 11v7M9.5 14.5h7"/></svg><b>New project</b></button>
       <button class="wl-big" data-a="open"><svg viewBox="0 0 24 24"><path d="M3 6h6l2 2h10v11H3z"/></svg><b>Open…</b></button>
+      <button class="wl-big" data-a="import"><svg viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H6zM14 2v6h6M13 10v7M10 14l3 3 3-3"/></svg><b>Import 3MF</b></button>
       <button class="wl-skip" data-a="skip">Close this screen</button>
     </div>
     <div class="wl-main">
@@ -56,6 +57,7 @@ export async function showWelcome() {
   screen.classList.remove('hidden');
   screen.querySelector('[data-a=new]').onclick = () => ctx.newProject();
   screen.querySelector('[data-a=open]').onclick = () => ctx.openFile();
+  screen.querySelector('[data-a=import]').onclick = () => ctx.importProject();
   screen.querySelector('[data-a=skip]').onclick = hideWelcome;
   screen.querySelectorAll('.tile').forEach((el) => {
     const r = list[+el.dataset.i];

@@ -6,6 +6,7 @@ process.env.MESHWERK_TEST = '1'; process.env.MESHWERK_USERDATA = path.join(outDi
 const asked = []; const opened = [];
 const msh = path.join(outDir, 'project.msh');
 dialog.showSaveDialog = async (_w, o) => { asked.push({ defaultPath: o.defaultPath, filters: o.filters.map((f) => f.extensions[0]).join() }); return { filePath: msh }; };
+process.env.MESHWERK_OBJECTS_DIR = path.join(path.resolve(process.argv[process.argv.length - 1]), '3D Objects'); // never the real one
 require('../main.js');
 ipcMain.removeHandler('bambu:open'); ipcMain.handle('bambu:open', (_e, p) => { opened.push(p); return { ok: true }; });
 const log = (s) => fs.appendFileSync(path.join(outDir, 'live.txt'), s + '\n');
@@ -35,7 +36,7 @@ app.on('browser-window-created', (_e, win) => {
       log('file bytes: ' + fs.statSync(msh).size);
       // Open in Bambu from a .msh project
       await js(`document.querySelector('#bambuBtn').click(); 0`); await wait(2500);
-      const copy = path.join(outDir, 'project_bambu.3mf');
+      const copy = path.join(process.env.MESHWERK_OBJECTS_DIR, 'Meshwerk', 'bambu', 'project_bambu.3mf');
       log('bambu copy: ' + (fs.existsSync(copy) ? path.basename(copy) + ' ' + fs.statSync(copy).size + ' bytes' : 'MISSING') + ', opened ' + opened.map((p) => path.basename(p)).join());
       await js(`(async () => { const F = window.__forge; F.setSelection(F.state.objects.slice()); document.querySelector('#delBtn').click(); return 0; })()`);
       await js(`(async () => { const F = window.__forge; await F.openLoaded(await F.api.readFile(${JSON.stringify(msh)})); return 0; })()`); await wait(1500);

@@ -76,10 +76,20 @@ async function askInWindow(win, { title = 'Meshwerk', message = '', detail = '',
 
 // default save location, like 3D Builder: C:\Users\<you>\3D Objects (Documents/3D Objects on macOS/Linux)
 function objectsDir() {
-  const dir = process.platform === 'win32' ? path.join(app.getPath('home'), '3D Objects') : path.join(app.getPath('documents'), '3D Objects');
+  const dir = (process.env.MESHWERK_TEST === '1' && process.env.MESHWERK_OBJECTS_DIR)
+    || (process.platform === 'win32' ? path.join(app.getPath('home'), '3D Objects') : path.join(app.getPath('documents'), '3D Objects'));
   try { fs.mkdirSync(dir, { recursive: true }); } catch {}
   return dir;
 }
+
+// projects are saved in 3D Objects\Meshwerk, and the copies made for Bambu Studio in its bambu folder
+function inObjects(...parts) {
+  const dir = path.join(objectsDir(), ...parts);
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  return dir;
+}
+const projectsDir = () => inObjects('Meshwerk');
+const bambuDir = () => inObjects('Meshwerk', 'bambu');
 
 // automated tests (MESHWERK_TEST=1): windows live off-screen, with no taskbar button and no focus
 // steal, so they never interrupt the user. Hiding/minimizing instead would throttle rendering.
@@ -288,6 +298,7 @@ ipcMain.handle('dialog:open', async (e, opts = {}) => {
     properties: opts.multi ? ['openFile', 'multiSelections'] : ['openFile'],
     filters: opts.kind === 'image'
       ? [{ name: 'Icons and images', extensions: ['svg', 'png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'ico'] }, { name: 'All files', extensions: ['*'] }]
+      : opts.kind === '3mf' ? [{ name: '3MF files', extensions: ['3mf'] }]
       : [{ name: '3D models', extensions: MODEL_EXT }, { name: 'All files', extensions: ['*'] }],
     // models always start in 3D Objects; pictures remember where you last picked one
     defaultPath: opts.kind === 'image' ? settings.lastDir || objectsDir() : objectsDir(),
@@ -315,7 +326,7 @@ ipcMain.handle('file:read-near', (_e, modelPath, rel) => {
 ipcMain.handle('dialog:save', async (e, { defaultName, ext }) => {
   const r = await dialog.showSaveDialog(winOf(e), {
     title: 'Save as',
-    defaultPath: path.join(objectsDir(), defaultName),
+    defaultPath: path.join(ext === 'msh' ? projectsDir() : objectsDir(), defaultName),
     // saving a scene: our own .msh first, 3MF if you want it
     filters: ext === 'msh'
       ? [{ name: 'Meshwerk project', extensions: ['msh'] }, { name: '3MF file', extensions: ['3mf'] }]
@@ -378,10 +389,16 @@ ipcMain.handle('file:copy', (_e, src, dst) => {
 });
 
 ipcMain.handle('path:bambu-copy', (_e, p) => {
-  // the Bambu copy sits beside your .msh; for a file opened from somewhere else (Downloads…) it goes to 3D Objects
-  const dir = path.extname(p).toLowerCase() === '.msh' ? path.dirname(p) : objectsDir();
   const base = path.basename(p, path.extname(p));
-  return path.join(dir, base + '_bambu.3mf');
+  return path.join(bambuDir(), base + '_bambu.3mf');
+});
+
+// a new project file that doesn't overwrite one you already have
+ipcMain.handle('path:new-project', (_e, name) => {
+  const base = path.basename(String(name)) || 'Project';
+  let p = path.join(projectsDir(), base + '.msh');
+  for (let n = 2; fs.existsSync(p); n++) p = path.join(projectsDir(), `${base} (${n}).msh`);
+  return p;
 });
 
 // bold system font for 3D text, per platform

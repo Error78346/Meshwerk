@@ -35,7 +35,8 @@ macOS (`-mac-arm64.dmg` for Apple Silicon, `-mac-x64.dmg` for Intel) and Linux (
 - Open or add STL, OBJ, PLY, 3MF, GLB and glTF, including textures and colours; export STL, OBJ and 3MF
 - Turn icons, images and SVGs into 3D
 - As many windows as you like
-- Saves to `3D Objects` by default
+- Projects save to `3D Objects/Meshwerk` by default
+- **Import 3MF** on the start screen turns a 3MF into a new project there
 
 ### Making things
 - Cube, cylinder, sphere, cone, torus, pyramid, tube, wedge, star and 3D text
@@ -58,7 +59,7 @@ Walk around your design at your own size. Push things, mine them, place them aga
 If the official Minecraft Launcher or Prism Launcher is installed, your character wears your skin. Only the skin picture is used; it is read on your computer and nothing is sent anywhere. Meshwerk is not affiliated with Mojang or Microsoft.
 
 ### Printing with Bambu
-- **Open in Bambu Studio** writes `<name>_bambu.3mf` next to your file, plates included, and opens it
+- **Open in Bambu Studio** writes `<name>_bambu.3mf` into `3D Objects/Meshwerk/bambu`, plates included, and opens it
 - Opening a Bambu Studio project keeps its print settings
 - **Slice** and **Print** tabs: slice with Bambu Studio's engine, then send to a printer on your network or hand off to Bambu Connect, and follow temperatures and progress
 
